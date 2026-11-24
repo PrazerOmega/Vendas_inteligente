@@ -398,17 +398,21 @@ object LivroCaixaParser {
 
     private fun tokensSaoEquivalentes(tokenA: String, tokenB: String): Boolean {
         if (tokenA == tokenB) return true
-        val stemA = stemPlural(tokenA)
-        val stemB = stemPlural(tokenB)
-        return stemA == stemB || stemA == tokenB || tokenA == stemB
+        return formasSingulares(tokenA).any { it in formasSingulares(tokenB) }
     }
 
-    private fun stemPlural(token: String): String {
-        return when {
-            token.endsWith("ns") && token.length > 3 -> token.dropLast(2) + "m"
-            token.endsWith("es") && token.length > 3 -> token.dropLast(2)
-            token.endsWith("s") && token.length > 3 -> token.dropLast(1)
-            else -> token
+    /**
+     * Retorna o próprio token e todas as formas singulares plausíveis dele.
+     * Um plural terminado em "es" pode vir de palavra com "e" final ("chocolates" -> "chocolate")
+     * ou de palavra terminada em consoante ("flores" -> "flor"), então as duas formas são consideradas.
+     */
+    private fun formasSingulares(token: String): Set<String> {
+        if (token.length <= 3) return setOf(token)
+        return buildSet {
+            add(token)
+            if (token.endsWith("ns")) add(token.dropLast(2) + "m")
+            if (token.endsWith("es")) add(token.dropLast(2))
+            if (token.endsWith("s")) add(token.dropLast(1))
         }
     }
 
