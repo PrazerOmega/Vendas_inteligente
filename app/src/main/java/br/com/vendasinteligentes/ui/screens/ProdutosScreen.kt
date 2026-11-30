@@ -5,7 +5,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -41,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
@@ -237,12 +237,20 @@ fun ProdutoItemCard(
             }
 
             if (produto.emPromocao) {
-                TextButton(onClick = onEncerrarPromocao, contentPadding = PaddingValues(0.dp)) {
-                    Text("Encerrar promoção")
-                }
+                // Texto clicável em vez de TextButton: o botão tem altura mínima de 48dp e abria um vão no cartão
+                Text(
+                    text = "Encerrar promoção",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(onClick = onEncerrarPromocao)
+                        .padding(vertical = 6.dp)
+                )
             }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(if (produto.emPromocao) 2.dp else 8.dp))
             HorizontalDivider()
             Spacer(Modifier.height(6.dp))
 
