@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Fotos de cupom tiradas pela câmera: ficam só no cache e são apagadas depois da leitura -->
+<paths>
+    <cache-path name="fotos" path="fotos/" />
+</paths>

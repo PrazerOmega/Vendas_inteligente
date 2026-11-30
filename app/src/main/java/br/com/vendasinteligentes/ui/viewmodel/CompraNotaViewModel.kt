@@ -1,5 +1,6 @@
 package br.com.vendasinteligentes.ui.viewmodel
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -7,6 +8,9 @@ import br.com.vendasinteligentes.data.local.entity.Produto
 import br.com.vendasinteligentes.data.local.model.CompraComItens
 import br.com.vendasinteligentes.data.repository.ItemCompraEntrada
 import br.com.vendasinteligentes.data.repository.VendasRepository
+import br.com.vendasinteligentes.domain.compra.CupomLido
+import br.com.vendasinteligentes.domain.compra.LeitorCupomFiscal
+import br.com.vendasinteligentes.domain.compra.TrechoOcr
 import br.com.vendasinteligentes.domain.parser.LivroCaixaParser
 import br.com.vendasinteligentes.util.Formatters
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,7 +33,11 @@ data class ItemNotaFormulario(
     val variante: String?,
     val quantidade: Int,
     val valorTotalCentavos: Long,
-    val precoVendaNovoProdutoCentavos: Long = 0
+    val precoVendaNovoProdutoCentavos: Long = 0,
+    /** Como o item apareceu no cupom, quando veio da leitura da foto. */
+    val textoLido: String? = null,
+    /** Descrição do item no cupom (para reconhecer de novo depois de cadastrar palavras-chave). */
+    val descricaoCupom: String? = null
 ) {
     val nomeExibicao: String
         get() = if (variante.isNullOrBlank()) nome else "$nome ($variante)"
@@ -47,7 +55,13 @@ data class FormularioNota(
     val salvando: Boolean = false,
     /** null = diálogo fechado; -1 = novo item; >= 0 = chave do item em edição. */
     val itemDialogoChave: Long? = null,
-    val erroItem: String? = null
+    val erroItem: String? = null,
+    /** Lendo a foto do cupom agora. */
+    val lendoFoto: Boolean = false,
+    /** Resultado da leitura da foto (quantos itens, se o total bate...). */
+    val avisoFoto: String? = null,
+    /** Linhas do texto lido na última foto, como o app enxergou (para conferir quando algo falta). */
+    val linhasLidasFoto: List<String> = emptyList()
 ) {
     val valorTotalCentavos: Long get() = itens.sumOf { it.valorTotalCentavos }
     val quantidadeTotal: Int get() = itens.sumOf { it.quantidade }
@@ -63,7 +77,10 @@ data class CompraNotaUiState(
     val mensagem: String? = null
 )
 
-class CompraNotaViewModel(private val repository: VendasRepository) : ViewModel() {
+class CompraNotaViewModel(
+    private val repository: VendasRepository,
+    private val lerImagem: suspend (Uri) -> List<TrechoOcr>
+) : ViewModel() {
 
     private val formatoData = SimpleDateFormat("dd/MM/yyyy", Locale("pt", "BR")).apply { isLenient = false }
 
@@ -124,6 +141,101 @@ class CompraNotaViewModel(private val repository: VendasRepository) : ViewModel(
         form?.copy(itens = form.itens.filterNot { it.chave == chave })
     }
 
+    // --- Foto do cupom ---
+
+    /** Lê a foto do cupom e coloca os itens encontrados no formulário, para revisar antes de salvar. */
+    fun lerFoto(uri: Uri) {
+        val form = _formulario.value ?: FormularioNota(dataTexto = formatoData.format(Date()))
+        if (form.lendoFoto) return
+        _formulario.value = form.copy(lendoFoto = true, avisoFoto = null, erro = null)
+        viewModelScope.launch {
+            var linhas: List<String> = emptyList()
+            val cupom = runCatching {
+                linhas = LeitorCupomFiscal.montarLinhas(lerImagem(uri))
+                LeitorCupomFiscal.interpretar(linhas)
+            }.getOrElse { e ->
+                _formulario.update {
+                    it?.copy(lendoFoto = false, avisoFoto = "Não consegui ler a foto (${e.message ?: "erro desconhecido"}). " +
+                        "Se for a primeira vez, o leitor pode ainda estar sendo baixado pelo Google Play: tente de novo em instantes.")
+                }
+                return@launch
+            }
+            aplicarCupom(cupom)
+            _formulario.update { it?.copy(linhasLidasFoto = linhas) }
+        }
+    }
+
+    private suspend fun aplicarCupom(cupom: CupomLido) {
+        val produtos = repository.getProdutosSync()
+        val palavrasChave = repository.getPalavrasChaveSync()
+        val novos = cupom.itens.map { lido ->
+            val produto = LeitorCupomFiscal.associarProduto(lido.descricao, produtos, palavrasChave)
+            val qtd = if (lido.quantidade % 1.0 == 0.0) lido.quantidade.toLong().toString()
+                      else lido.quantidade.toString().replace('.', ',')
+            ItemNotaFormulario(
+                chave = proximaChave++,
+                produtoId = produto?.id,
+                nome = produto?.nome ?: lido.descricao,
+                variante = produto?.variante,
+                quantidade = lido.quantidadeInteira,
+                valorTotalCentavos = lido.valorTotalCentavos,
+                textoLido = "No cupom: ${lido.descricao} · $qtd ${lido.unidade?.lowercase() ?: "un"}",
+                descricaoCupom = lido.descricao
+            )
+        }
+
+        val aviso = buildString {
+            if (novos.isEmpty()) {
+                append("Não encontrei itens na foto. Tente de novo com o cupom inteiro, reto, bem iluminado e sem sombra.")
+                return@buildString
+            }
+            append("Li ${novos.size} item(ns), somando ${Formatters.formatarMoeda(cupom.somaItensCentavos)}. Confira antes de salvar.")
+            when (cupom.totalConfere) {
+                false -> append("\n⚠ O total do cupom é ${Formatters.formatarMoeda(cupom.totalCentavos!!)}: algum item pode ter ficado de fora ou sido lido errado.")
+                true -> append("\n✓ Bate com o total do cupom.")
+                null -> {}
+            }
+            val semProduto = novos.count { it.produtoId == null }
+            if (semProduto > 0) append("\n$semProduto item(ns) marcados NOVO não batem com nenhum produto cadastrado: toque neles para escolher o produto certo, ou salve para criá-los. Dica: cadastre uma palavra-chave para o app reconhecer da próxima vez.")
+            if (cupom.itens.any { it.quantidadeFracionada }) append("\nItens vendidos por peso foram arredondados para unidades inteiras.")
+        }
+
+        _formulario.update { f ->
+            f?.copy(
+                itens = f.itens + novos,
+                fornecedor = f.fornecedor.ifBlank { cupom.fornecedor ?: "" },
+                numeroNota = f.numeroNota.ifBlank { cupom.numero ?: "" },
+                dataTexto = cupom.data?.takeIf { runCatching { formatoData.parse(it) }.isSuccess } ?: f.dataTexto,
+                lendoFoto = false,
+                avisoFoto = aviso
+            )
+        }
+    }
+
+    /** Tenta de novo ligar os itens NOVO lidos da foto a produtos (ex.: depois de cadastrar palavras-chave). */
+    fun reconhecerNovamente() {
+        viewModelScope.launch {
+            val produtos = repository.getProdutosSync()
+            val palavrasChave = repository.getPalavrasChaveSync()
+            var reconhecidos = 0
+            _formulario.update { f ->
+                f?.copy(itens = f.itens.map { item ->
+                    val descricao = item.descricaoCupom
+                    if (item.produtoId != null || descricao == null) return@map item
+                    val produto = LeitorCupomFiscal.associarProduto(descricao, produtos, palavrasChave) ?: return@map item
+                    reconhecidos++
+                    item.copy(produtoId = produto.id, nome = produto.nome, variante = produto.variante, precoVendaNovoProdutoCentavos = 0)
+                })
+            }
+            _formulario.update {
+                it?.copy(avisoFoto = if (reconhecidos > 0) "$reconhecidos item(ns) reconhecido(s) agora."
+                                     else "Nenhum item novo foi reconhecido. Confira as palavras-chave.")
+            }
+        }
+    }
+
+    fun fecharAvisoFoto() = _formulario.update { it?.copy(avisoFoto = null) }
+
     // --- Diálogo de item ---
 
     fun abrirNovoItem() = _formulario.update { it?.copy(itemDialogoChave = -1L, erroItem = null) }
@@ -181,7 +293,9 @@ class CompraNotaViewModel(private val repository: VendasRepository) : ViewModel(
             variante = produtoSelecionado?.variante ?: variante.trim().ifBlank { null },
             quantidade = quantidade,
             valorTotalCentavos = valorTotal,
-            precoVendaNovoProdutoCentavos = precoVenda
+            precoVendaNovoProdutoCentavos = precoVenda,
+            textoLido = form.itens.firstOrNull { it.chave == chaveEdicao }?.textoLido,
+            descricaoCupom = form.itens.firstOrNull { it.chave == chaveEdicao }?.descricaoCupom
         )
 
         val novosItens = if (chaveEdicao != null && chaveEdicao >= 0) {
@@ -277,10 +391,13 @@ class CompraNotaViewModel(private val repository: VendasRepository) : ViewModel(
         _mensagem.value = null
     }
 
-    class Factory(private val repository: VendasRepository) : ViewModelProvider.Factory {
+    class Factory(
+        private val repository: VendasRepository,
+        private val lerImagem: suspend (Uri) -> List<TrechoOcr>
+    ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return CompraNotaViewModel(repository) as T
+            return CompraNotaViewModel(repository, lerImagem) as T
         }
     }
 }

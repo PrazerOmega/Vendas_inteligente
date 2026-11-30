@@ -36,5 +36,10 @@ data class ItemVenda(
     val quantidade: Int,
     val precoUnitarioCentavos: Long,
     val custoUnitarioCentavos: Long,
-    val valorTotalItemCentavos: Long
-)
+    val valorTotalItemCentavos: Long,
+    /** Preço normal do produto quando o item foi vendido em promoção. Nulo = vendido pelo preço normal. */
+    val precoNormalCentavos: Long? = null
+) {
+    val vendidoEmPromocao: Boolean
+        get() = precoNormalCentavos != null
+}

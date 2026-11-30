@@ -210,4 +210,24 @@ class LivroCaixaParserTest {
         assertEquals(2, item.quantidade)
         assertEquals("Suco", item.produto.nome)
     }
+
+    @Test
+    fun interpretar_produtoEmPromocao_usaPrecoPromocional() {
+        val amendoimPromo = produtoAmendoim.copy(precoPromocionalCentavos = 250L)
+        val resultado = LivroCaixaParser.interpretar("Wellington comprou 2 amendoins de 90 g", listOf(amendoimPromo, produtoCocaCola))
+
+        val item = resultado.itens.single() as ItemInterpretado.Compra
+        assertEquals(250L, item.precoUnitarioCentavos)
+        assertEquals(500L, item.valorTotalCentavos)
+        assertTrue(item.emPromocao)
+    }
+
+    @Test
+    fun interpretar_produtoSemPromocao_usaPrecoNormal() {
+        val resultado = LivroCaixaParser.interpretar("Wellington comprou 2 amendoins de 90 g", produtos)
+
+        val item = resultado.itens.single() as ItemInterpretado.Compra
+        assertEquals(300L, item.precoUnitarioCentavos)
+        assertFalse(item.emPromocao)
+    }
 }

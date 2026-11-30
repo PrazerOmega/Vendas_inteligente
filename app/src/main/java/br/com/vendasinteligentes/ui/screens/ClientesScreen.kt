@@ -16,8 +16,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FloatingActionButton
@@ -44,12 +46,20 @@ import br.com.vendasinteligentes.data.local.model.StatusSaldo
 import br.com.vendasinteligentes.ui.theme.ErroVermelho
 import br.com.vendasinteligentes.ui.theme.PrimariaVerde
 import br.com.vendasinteligentes.ui.theme.SaldoQuitado
+import br.com.vendasinteligentes.ui.components.CobrancaPixDialog
+import br.com.vendasinteligentes.ui.components.ExcluirVendaDialog
+import br.com.vendasinteligentes.ui.components.VendaParaExcluir
 import br.com.vendasinteligentes.ui.viewmodel.ClientesViewModel
 import br.com.vendasinteligentes.util.Formatters
 
 @Composable
-fun ClientesScreen(viewModel: ClientesViewModel) {
+fun ClientesScreen(viewModel: ClientesViewModel, onAbrirPix: () -> Unit) {
     val state by viewModel.uiState.collectAsState()
+    val cobrancaAberta by viewModel.cobrancaAberta.collectAsState()
+    val mensagemPix by viewModel.mensagemPix.collectAsState()
+    val mensagem by viewModel.mensagem.collectAsState()
+    val ultimaExclusao by viewModel.ultimaExclusao.collectAsState()
+    var vendaParaExcluir by remember { mutableStateOf<VendaParaExcluir?>(null) }
 
     Scaffold(
         floatingActionButton = {
@@ -69,11 +79,18 @@ fun ClientesScreen(viewModel: ClientesViewModel) {
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Text(
-                text = "Clientes & Contas",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Clientes & Contas",
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                TextButton(onClick = onAbrirPix) { Text("Pix") }
+            }
 
             OutlinedTextField(
                 value = state.termoBusca,
@@ -158,6 +175,40 @@ fun ClientesScreen(viewModel: ClientesViewModel) {
                             )
                         }
 
+                        ultimaExclusao?.let { excluida ->
+                            Spacer(Modifier.height(8.dp))
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.inverseSurface),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(start = 12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "Venda #${excluida.vendaId} excluída",
+                                        color = MaterialTheme.colorScheme.inverseOnSurface,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                    TextButton(onClick = { viewModel.desfazerExclusao() }) {
+                                        Text("Desfazer", color = MaterialTheme.colorScheme.inversePrimary)
+                                    }
+                                }
+                            }
+                        }
+
+                        if (selecionado.statusSaldo == StatusSaldo.DEVEDOR) {
+                            Spacer(Modifier.height(8.dp))
+                            Button(
+                                onClick = { viewModel.cobrarDividaTotal(selecionado.cliente.id) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Cobrar dívida toda via Pix")
+                            }
+                        }
+
                         Spacer(Modifier.height(14.dp))
                         Text(
                             text = "Histórico de Movimentações:",
@@ -177,7 +228,8 @@ fun ClientesScreen(viewModel: ClientesViewModel) {
                                 modifier = Modifier.height(240.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                items(state.extratoSelecionado, key = { it.id }) { mov ->
+                                items(state.extratoSelecionado, key = { it.movimentacao.id }) { linha ->
+                                    val mov = linha.movimentacao
                                     val isCompra = mov.tipo == TipoMovimentacao.COMPRA
                                     Row(
                                         modifier = Modifier
@@ -197,6 +249,36 @@ fun ClientesScreen(viewModel: ClientesViewModel) {
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
+                                            mov.vendaId?.let { vendaId ->
+                                                Text(
+                                                    text = "Venda #$vendaId · " + if (linha.vendaEmAberto) "Em aberto" else "Paga",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = if (linha.vendaEmAberto) ErroVermelho else PrimariaVerde
+                                                )
+                                            }
+                                        }
+                                        if (linha.vendaEmAberto) {
+                                            TextButton(onClick = { viewModel.cobrarVenda(mov.vendaId!!) }) {
+                                                Text("QR")
+                                            }
+                                        }
+                                        if (mov.vendaId != null) {
+                                            IconButton(onClick = {
+                                                vendaParaExcluir = VendaParaExcluir(
+                                                    vendaId = mov.vendaId,
+                                                    nomeCliente = selecionado.cliente.nome,
+                                                    descricao = mov.descricao,
+                                                    valorCentavos = mov.valorCentavos,
+                                                    paga = !linha.vendaEmAberto
+                                                )
+                                            }) {
+                                                Icon(
+                                                    Icons.Default.Delete,
+                                                    contentDescription = "Excluir venda",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
                                         }
                                         Text(
                                             text = if (isCompra) "- ${Formatters.formatarMoeda(mov.valorCentavos)}"
@@ -215,6 +297,48 @@ fun ClientesScreen(viewModel: ClientesViewModel) {
                     TextButton(onClick = { viewModel.selecionarCliente(null) }) {
                         Text("Fechar")
                     }
+                }
+            )
+        }
+
+        cobrancaAberta?.let { cobranca ->
+            CobrancaPixDialog(
+                item = cobranca,
+                onRecebi = { viewModel.registrarRecebimentoManual(cobranca.cobranca.id) },
+                onCancelarCobranca = { viewModel.cancelarCobranca(cobranca.cobranca.id) },
+                onFechar = { viewModel.fecharCobranca() }
+            )
+        }
+
+        vendaParaExcluir?.let { venda ->
+            ExcluirVendaDialog(
+                venda = venda,
+                onConfirmar = {
+                    viewModel.excluirVenda(venda.vendaId)
+                    vendaParaExcluir = null
+                },
+                onCancelar = { vendaParaExcluir = null }
+            )
+        }
+
+        mensagem?.let { texto ->
+            AlertDialog(
+                onDismissRequest = { viewModel.limparMensagem() },
+                text = { Text(texto) },
+                confirmButton = { TextButton(onClick = { viewModel.limparMensagem() }) { Text("OK") } }
+            )
+        }
+
+        mensagemPix?.let { mensagem ->
+            AlertDialog(
+                onDismissRequest = { viewModel.limparMensagemPix() },
+                title = { Text("Pix") },
+                text = { Text(mensagem) },
+                confirmButton = {
+                    TextButton(onClick = { viewModel.limparMensagemPix() }) { Text("OK") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { viewModel.limparMensagemPix(); onAbrirPix() }) { Text("Configurar Pix") }
                 }
             )
         }

@@ -9,6 +9,8 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import br.com.vendasinteligentes.data.local.dao.ClienteDao
 import br.com.vendasinteligentes.data.local.dao.CompraDao
+import br.com.vendasinteligentes.data.local.dao.PalavraChaveDao
+import br.com.vendasinteligentes.data.local.dao.PixDao
 import br.com.vendasinteligentes.data.local.entity.CompraNota
 import br.com.vendasinteligentes.data.local.entity.ItemCompra
 import br.com.vendasinteligentes.data.local.dao.MovimentacaoContaDao
@@ -16,6 +18,9 @@ import br.com.vendasinteligentes.data.local.dao.ProdutoDao
 import br.com.vendasinteligentes.data.local.dao.RascunhoDao
 import br.com.vendasinteligentes.data.local.dao.VendaDao
 import br.com.vendasinteligentes.data.local.entity.Cliente
+import br.com.vendasinteligentes.data.local.entity.CobrancaPix
+import br.com.vendasinteligentes.data.local.entity.PalavraChaveProduto
+import br.com.vendasinteligentes.data.local.entity.PixRecebido
 import br.com.vendasinteligentes.data.local.entity.ItemVenda
 import br.com.vendasinteligentes.data.local.entity.MovimentacaoConta
 import br.com.vendasinteligentes.data.local.entity.Produto
@@ -31,9 +36,12 @@ import br.com.vendasinteligentes.data.local.entity.Venda
         ItemVenda::class,
         RascunhoLivroCaixa::class,
         CompraNota::class,
-        ItemCompra::class
+        ItemCompra::class,
+        CobrancaPix::class,
+        PixRecebido::class,
+        PalavraChaveProduto::class
     ],
-    version = 5,
+    version = 9,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
@@ -44,6 +52,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun vendaDao(): VendaDao
     abstract fun rascunhoDao(): RascunhoDao
     abstract fun compraDao(): CompraDao
+    abstract fun pixDao(): PixDao
+    abstract fun palavraChaveDao(): PalavraChaveDao
 
     companion object {
         /** Adiciona as tabelas de notas fiscais de compra sem apagar os dados existentes. */
@@ -175,6 +185,75 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** Cobranças Pix, Pix recebidos (lidos das notificações do banco) e situação de pagamento das vendas. */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `vendas` ADD COLUMN `dataHoraPagamento` INTEGER")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `cobrancas_pix` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`clienteId` INTEGER NOT NULL, " +
+                        "`vendaId` INTEGER, " +
+                        "`valorCentavos` INTEGER NOT NULL, " +
+                        "`txid` TEXT NOT NULL, " +
+                        "`payload` TEXT NOT NULL, " +
+                        "`status` TEXT NOT NULL, " +
+                        "`dataHoraCriacao` INTEGER NOT NULL, " +
+                        "`dataHoraPagamento` INTEGER, " +
+                        "`movimentacaoId` INTEGER, " +
+                        "FOREIGN KEY(`clienteId`) REFERENCES `clientes`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_cobrancas_pix_clienteId` ON `cobrancas_pix` (`clienteId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_cobrancas_pix_vendaId` ON `cobrancas_pix` (`vendaId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_cobrancas_pix_status` ON `cobrancas_pix` (`status`)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `pix_recebidos` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`chaveNotificacao` TEXT NOT NULL, " +
+                        "`valorCentavos` INTEGER NOT NULL, " +
+                        "`nomePagador` TEXT, " +
+                        "`textoNotificacao` TEXT NOT NULL, " +
+                        "`dataHoraRecebimento` INTEGER NOT NULL, " +
+                        "`status` TEXT NOT NULL, " +
+                        "`cobrancaId` INTEGER)"
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_pix_recebidos_chaveNotificacao` ON `pix_recebidos` (`chaveNotificacao`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_pix_recebidos_status` ON `pix_recebidos` (`status`)")
+            }
+        }
+
+        /** v7: palavras-chave que ligam a descrição da nota fiscal a um produto. */
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `palavras_chave_produto` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`termo` TEXT NOT NULL, " +
+                        "`termoNormalizado` TEXT NOT NULL, " +
+                        "`produtoId` INTEGER NOT NULL, " +
+                        "FOREIGN KEY(`produtoId`) REFERENCES `produtos`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_palavras_chave_produto_produtoId` ON `palavras_chave_produto` (`produtoId`)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_palavras_chave_produto_termoNormalizado` ON `palavras_chave_produto` (`termoNormalizado`)")
+            }
+        }
+
+        /** v8: preço promocional opcional no produto. */
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `produtos` ADD COLUMN `precoPromocionalCentavos` INTEGER")
+            }
+        }
+
+        /** v9: itens de venda guardam o preço normal quando saíram em promoção. */
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `itens_venda` ADD COLUMN `precoNormalCentavos` INTEGER")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -185,7 +264,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "vendas_inteligentes.db"
                 )
-                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
                     .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance

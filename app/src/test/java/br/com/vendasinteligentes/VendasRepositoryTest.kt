@@ -9,10 +9,12 @@ import br.com.vendasinteligentes.data.local.entity.Produto
 import br.com.vendasinteligentes.data.local.entity.TipoMovimentacao
 import br.com.vendasinteligentes.data.repository.VendasRepository
 import br.com.vendasinteligentes.domain.parser.ItemInterpretado
+import br.com.vendasinteligentes.domain.parser.LivroCaixaParser
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -214,5 +216,53 @@ class VendasRepositoryTest {
         repository.salvarCliente(Cliente(nome = "Fulano"))
         // Tentar salvar "fulano" (minúsculo) deve falhar por duplicidade
         repository.salvarCliente(Cliente(nome = "fulano"))
+    }
+
+    @Test
+    fun confirmarOperacoes_produtoEmPromocao_gravaPrecoPromocional() = runTest {
+        repository.salvarProduto(
+            Produto(nome = "Monster", custoAquisicaoCentavos = 800L, precoVendaCentavos = 1200L, estoqueAtual = 5, precoPromocionalCentavos = 1000L)
+        )
+        val produto = repository.produtos.first().single()
+        val item = LivroCaixaParser.interpretar("Wellington comprou 2 monster", listOf(produto)).itens.single()
+
+        assertTrue(repository.confirmarOperacoes(listOf(item)).isSuccess)
+
+        val venda = repository.todasVendasComItens.first().single()
+        assertEquals(1000L, venda.itens.single().precoUnitarioCentavos)
+        assertEquals(2000L, venda.itens.single().valorTotalItemCentavos)
+        assertEquals(1200L, venda.itens.single().precoNormalCentavos)
+
+        // O histórico guarda que o item saiu em promoção, mesmo depois de encerrá-la
+        repository.salvarProduto(produto.copy(precoPromocionalCentavos = null, estoqueAtual = 3))
+        val descricao = repository.todasMovimentacoesComCliente.first().single().movimentacao.descricao
+        assertTrue(descricao, descricao.contains("promoção"))
+        assertTrue(descricao, descricao.contains("normal R$"))
+        assertTrue(repository.resumoVendasPorProduto.first().getValue(produto.id).vendas.single().emPromocao)
+    }
+
+    @Test
+    fun confirmarOperacoes_semPromocao_naoMarcaPromocaoNoHistorico() = runTest {
+        repository.salvarProduto(Produto(nome = "Monster", custoAquisicaoCentavos = 800L, precoVendaCentavos = 1200L, estoqueAtual = 5))
+        val produto = repository.produtos.first().single()
+        val item = LivroCaixaParser.interpretar("Wellington comprou 1 monster", listOf(produto)).itens.single()
+
+        assertTrue(repository.confirmarOperacoes(listOf(item)).isSuccess)
+
+        assertNull(repository.todasVendasComItens.first().single().itens.single().precoNormalCentavos)
+        val descricao = repository.todasMovimentacoesComCliente.first().single().movimentacao.descricao
+        assertEquals("Compra: 1x Monster", descricao)
+        assertFalse(repository.resumoVendasPorProduto.first().getValue(produto.id).vendas.single().emPromocao)
+    }
+
+    @Test
+    fun salvarProduto_promocaoMaiorQuePrecoNormal_recusa() = runTest {
+        val erro = runCatching {
+            repository.salvarProduto(
+                Produto(nome = "Monster", custoAquisicaoCentavos = 800L, precoVendaCentavos = 1200L, estoqueAtual = 5, precoPromocionalCentavos = 1200L)
+            )
+        }.exceptionOrNull()
+        assertNotNull(erro)
+        assertTrue(repository.produtos.first().isEmpty())
     }
 }

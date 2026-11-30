@@ -19,3 +19,13 @@ enum class DestinoApp(
     CLIENTES("clientes", "Clientes", Icons.Default.Person),
     HISTORICO("historico", "Histórico", Icons.Default.DateRange)
 }
+
+/** Tela Pix: fora da barra inferior, aberta pela aba Clientes ou por uma notificação. */
+const val ROTA_PIX = "pix"
+
+/** Palavras-chave que ligam itens da nota fiscal a produtos (aberta pela aba Compras). */
+const val ROTA_PALAVRAS_CHAVE = "palavras_chave"
+
+/** Histórico de vendas de um produto (aberto pela aba Produtos). */
+const val ROTA_HISTORICO_PRODUTO = "produto_historico/{produtoId}"
+fun rotaHistoricoProduto(produtoId: Long) = "produto_historico/$produtoId"

@@ -20,7 +20,9 @@ sealed class ItemInterpretado {
         val precoUnitarioCentavos: Long,
         val valorTotalCentavos: Long,
         override val clienteExistente: Cliente? = null,
-        override val sugestoesClientesSemelhantes: List<Cliente> = emptyList()
+        override val sugestoesClientesSemelhantes: List<Cliente> = emptyList(),
+        /** O preço unitário veio da promoção do produto. */
+        val emPromocao: Boolean = false
     ) : ItemInterpretado()
 
     data class Pagamento(
@@ -136,7 +138,7 @@ object LivroCaixaParser {
                 when (resultadoProduto) {
                     is MatchProdutoResult.Encontrado -> {
                         val prod = resultadoProduto.produto
-                        val totalCentavos = prod.precoVendaCentavos * quantidade
+                        val totalCentavos = prod.precoEfetivoCentavos * quantidade
                         itens.add(
                             ItemInterpretado.Compra(
                                 linhaNumero = linhaNumero,
@@ -144,10 +146,11 @@ object LivroCaixaParser {
                                 nomeCliente = infoCliente.nomeFormatado,
                                 quantidade = quantidade,
                                 produto = prod,
-                                precoUnitarioCentavos = prod.precoVendaCentavos,
+                                precoUnitarioCentavos = prod.precoEfetivoCentavos,
                                 valorTotalCentavos = totalCentavos,
                                 clienteExistente = infoCliente.clienteExistente,
-                                sugestoesClientesSemelhantes = infoCliente.clientesSemelhantes
+                                sugestoesClientesSemelhantes = infoCliente.clientesSemelhantes,
+                                emPromocao = prod.emPromocao
                             )
                         )
                     }

@@ -27,5 +27,7 @@ data class Venda(
     val dataHoraOcorrencia: Long,
     val dataHoraRegistro: Long,
     val valorTotalCentavos: Long,
-    val observacao: String? = null
+    val observacao: String? = null,
+    /** Momento em que a venda foi quitada (Pix ou saldo zerado). Nulo = em aberto. */
+    val dataHoraPagamento: Long? = null
 )

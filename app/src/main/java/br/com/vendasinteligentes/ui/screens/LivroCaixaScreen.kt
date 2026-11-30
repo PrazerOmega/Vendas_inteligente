@@ -18,6 +18,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -29,15 +30,25 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
+import br.com.vendasinteligentes.domain.parser.AutocompletarVerbo
 import br.com.vendasinteligentes.domain.parser.ItemInterpretado
+import br.com.vendasinteligentes.ui.components.CobrancaPixDialog
+import br.com.vendasinteligentes.ui.components.LancamentoRapidoCard
 import br.com.vendasinteligentes.ui.theme.ErroVermelho
 import br.com.vendasinteligentes.ui.theme.PrimariaVerde
 import br.com.vendasinteligentes.ui.viewmodel.LivroCaixaViewModel
@@ -46,7 +57,19 @@ import br.com.vendasinteligentes.util.Formatters
 @Composable
 fun LivroCaixaScreen(viewModel: LivroCaixaViewModel) {
     val state by viewModel.uiState.collectAsState()
+    val cobrancaAberta by viewModel.cobrancaAberta.collectAsState()
+    val produtos by viewModel.produtos.collectAsState()
+    val clientes by viewModel.clientes.collectAsState()
     val scrollState = rememberScrollState()
+
+    cobrancaAberta?.let { c ->
+        CobrancaPixDialog(
+            item = c,
+            onRecebi = { viewModel.registrarRecebimentoManual(c.cobranca.id) },
+            onCancelarCobranca = { viewModel.cancelarCobranca(c.cobranca.id) },
+            onFechar = { viewModel.fecharCobranca() }
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -92,6 +115,7 @@ fun LivroCaixaScreen(viewModel: LivroCaixaViewModel) {
                 colors = CardDefaults.cardColors(containerColor = PrimariaVerde.copy(alpha = 0.12f)),
                 shape = RoundedCornerShape(8.dp)
             ) {
+              Column {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -111,6 +135,33 @@ fun LivroCaixaScreen(viewModel: LivroCaixaViewModel) {
                         Icon(Icons.Default.Close, contentDescription = "Fechar")
                     }
                 }
+
+                // Vendas recém-gravadas: QR Pix na hora da compra
+                state.vendasRegistradas.forEach { venda ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Venda #${venda.vendaId} · ${venda.nomeCliente}",
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Text(
+                                "${Formatters.formatarMoeda(venda.valorTotalCentavos)} · ${venda.descricao.removePrefix("Compra: ")}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Button(onClick = { viewModel.gerarQrVenda(venda.vendaId) }) {
+                            Text("QR Pix")
+                        }
+                    }
+                }
+              }
             }
         }
 
@@ -142,9 +193,35 @@ fun LivroCaixaScreen(viewModel: LivroCaixaViewModel) {
         }
 
         // Campo de entrada de texto (Rascunho)
+        // Formulário: cliente -> Compra (item) ou Pagamento (valor) -> vira uma linha do rascunho
+        LancamentoRapidoCard(
+            clientes = clientes,
+            produtos = produtos,
+            onAdicionarLinha = { viewModel.adicionarLinha(it) }
+        )
+
+        // Guarda o cursor localmente; o texto continua vindo do ViewModel
+        var campo by remember { mutableStateOf(TextFieldValue(state.textoRascunho)) }
+        LaunchedEffect(state.textoRascunho) {
+            if (campo.text != state.textoRascunho) {
+                campo = TextFieldValue(state.textoRascunho, TextRange(state.textoRascunho.length))
+            }
+        }
+        val sugestao = if (campo.selection.collapsed) {
+            AutocompletarVerbo.sugerir(campo.text, campo.selection.start)
+        } else null
+
         OutlinedTextField(
-            value = state.textoRascunho,
-            onValueChange = { viewModel.onTextoAlterado(it) },
+            value = campo,
+            onValueChange = { novoValor ->
+                val expandido = AutocompletarVerbo.expandirAoDigitarEspaco(
+                    campo.text, novoValor.text, novoValor.selection.start
+                )
+                campo = if (expandido != null && novoValor.selection.collapsed) {
+                    TextFieldValue(expandido.first, TextRange(expandido.second))
+                } else novoValor
+                if (campo.text != state.textoRascunho) viewModel.onTextoAlterado(campo.text)
+            },
             modifier = Modifier
                 .fillMaxWidth()
                 .height(180.dp),
@@ -158,6 +235,18 @@ fun LivroCaixaScreen(viewModel: LivroCaixaViewModel) {
             },
             shape = RoundedCornerShape(12.dp)
         )
+
+        // Autocompletar: "c" -> comprou, "p" -> pagou
+        if (sugestao != null) {
+            SuggestionChip(
+                onClick = {
+                    val (novo, cursor) = AutocompletarVerbo.aplicar(campo.text, sugestao)
+                    campo = TextFieldValue(novo, TextRange(cursor))
+                    viewModel.onTextoAlterado(novo)
+                },
+                label = { Text(sugestao.palavra) }
+            )
+        }
 
         // Seção de Prévia ou Erros de Validação
         val resultado = state.resultado
@@ -199,12 +288,25 @@ fun LivroCaixaScreen(viewModel: LivroCaixaViewModel) {
                                     )
                                     .padding(8.dp)
                             ) {
-                                Text(
-                                    text = "Linha ${erro.linhaNumero}: \"${erro.textoLinha}\"",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = ErroVermelho
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = "Linha ${erro.linhaNumero}: \"${erro.textoLinha}\"",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = ErroVermelho,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        onClick = { viewModel.removerLinha(erro.linhaNumero, erro.textoLinha) },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Delete,
+                                            contentDescription = "Excluir linha ${erro.linhaNumero}",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
                                 Text(
                                     text = erro.mensagem,
                                     style = MaterialTheme.typography.bodySmall,
@@ -230,10 +332,8 @@ fun LivroCaixaScreen(viewModel: LivroCaixaViewModel) {
                             fontWeight = FontWeight.Bold
                         )
                         Spacer(Modifier.height(4.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
+                        // Um total por linha: lado a lado os valores grudavam e quebravam no celular
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = "Total Compras: ${Formatters.formatarMoeda(resultado.totalCentavosCompras)}",
                                 style = MaterialTheme.typography.bodyMedium,
@@ -317,6 +417,16 @@ fun LivroCaixaScreen(viewModel: LivroCaixaViewModel) {
                                                 )
                                             }
                                         }
+                                        IconButton(
+                                            onClick = { viewModel.removerLinha(item.linhaNumero, item.textoOriginal) },
+                                            modifier = Modifier.size(36.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Delete,
+                                                contentDescription = "Excluir linha ${item.linhaNumero}",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
                                     }
 
                                     Spacer(Modifier.height(2.dp))
@@ -325,7 +435,8 @@ fun LivroCaixaScreen(viewModel: LivroCaixaViewModel) {
                                         is ItemInterpretado.Compra -> {
                                             Text(
                                                 text = "Compra: ${item.quantidade}x ${item.produto.nomeExibicao} " +
-                                                        "(${Formatters.formatarMoeda(item.precoUnitarioCentavos)} cada)",
+                                                        "(${Formatters.formatarMoeda(item.precoUnitarioCentavos)} cada" +
+                                                        (if (item.emPromocao) ", promoção)" else ")"),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )

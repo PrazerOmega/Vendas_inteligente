@@ -22,6 +22,31 @@ O app tem cinco abas na barra inferior:
 | **Clientes** | Lista os clientes com o saldo de cada um e o extrato de movimentações. |
 | **Histórico** | Mostra todas as movimentações, com filtro para ver só compras ou só pagamentos. |
 
+### Cobrança por Pix
+
+Cada venda tem um número (`Venda #123`), que aparece no extrato do cliente junto com a situação **Paga** ou **Em aberto**.
+
+- **QR de uma venda:** no extrato do cliente, toque em **QR** ao lado de uma venda em aberto.
+- **QR da dívida toda:** no extrato, toque em **Cobrar dívida toda via Pix**.
+
+O QR é um Pix "copia e cola" já com o valor. Dá para mostrar na tela, copiar o código ou enviar pelo WhatsApp. Ele é gerado no próprio aparelho, sem internet.
+
+**Registro automático:** o app lê as notificações do Nubank. Quando chega "Você recebeu um Pix de R$ X de Fulano":
+
+- Se só uma cobrança pendente tem esse valor (e o nome do pagador bate com o cliente, quando o banco informa), o pagamento é lançado sozinho e a venda fica como paga.
+- Se houver dúvida (duas cobranças com o mesmo valor, ou um pagador com outro nome), o app avisa e você escolhe o cliente na tela **Pix**.
+- Pix recebidos sem cobrança correspondente ficam listados na tela **Pix** e não mexem em nenhuma conta.
+
+Um pagamento lançado pelo livro-caixa que zera o saldo do cliente também marca todas as vendas dele como pagas.
+
+**Configuração (tela Pix, pelo botão "Pix" na aba Clientes):**
+
+1. Cadastre a chave Pix, o nome do recebedor e a cidade.
+2. Toque em **Abrir acesso a notificações** e ative o Vendas Inteligentes. No Android 13 ou superior, um app instalado por APK pode aparecer como "configuração restrita": abra *Configurações > Apps > Vendas Inteligentes > ⋮ > Permitir configurações restritas* e tente de novo.
+3. Permita os avisos do app para saber quando um Pix foi registrado.
+
+Para isso funcionar, as notificações do Nubank precisam estar ativas no celular. Se você tocar numa notificação do Nubank antes de ela ser lida pelo app, ele ainda a recebe normalmente; o que ele não consegue ler são notificações que o Nubank não chegou a mostrar.
+
 ### Formato do livro-caixa
 
 Cada linha deve seguir um destes formatos:
@@ -44,7 +69,8 @@ Uma compra é um **débito** e um pagamento é um **crédito**. O saldo é a som
 ## Tecnologias
 
 - Kotlin 1.9 e Jetpack Compose (Material 3)
-- Room 2.6, com o banco SQLite local na versão 5 e migrações
+- Room 2.6, com o banco SQLite local na versão 6 e migrações
+- ZXing (core) para desenhar o QR code Pix
 - Navigation Compose, ViewModel e Coroutines/Flow
 - Testes com JUnit 4, Robolectric e kotlinx-coroutines-test
 
@@ -58,17 +84,22 @@ Você vai precisar do JDK 17 e do Android SDK. O jeito mais simples é usar o An
 git clone https://github.com/PrazerOmega/Vendas_inteligente.git
 cd Vendas_inteligente
 
-# Gerar o APK de debug
-./gradlew assembleDebug
+# Gerar o APK de uso (otimizado com R8, ~1,2 MB)
+./gradlew assembleRelease
 
 # Instalar num aparelho ou emulador conectado
-./gradlew installDebug
+./gradlew installRelease
+
+# APK de debug (maior e mais lento; para depurar)
+./gradlew assembleDebug
 
 # Rodar os testes de unidade
 ./gradlew testDebugUnitTest
 ```
 
-O APK gerado fica em `app/build/outputs/apk/debug/`.
+O APK otimizado fica em `app/build/outputs/apk/release/` (o de debug, em `app/build/outputs/apk/debug/`).
+
+A versão release é assinada com a chave de debug, para poder atualizar por cima do app instalado sem perder os dados. Para publicar na Play Store, configure uma chave de release própria em `app/build.gradle.kts`.
 
 ## Estrutura do projeto
 

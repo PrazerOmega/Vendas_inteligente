@@ -3,21 +3,31 @@ package br.com.vendasinteligentes.data.repository
 import androidx.room.withTransaction
 import br.com.vendasinteligentes.data.local.AppDatabase
 import br.com.vendasinteligentes.data.local.entity.Cliente
+import br.com.vendasinteligentes.data.local.entity.CobrancaPix
 import br.com.vendasinteligentes.data.local.entity.ItemVenda
 import br.com.vendasinteligentes.data.local.entity.MovimentacaoConta
 import br.com.vendasinteligentes.data.local.entity.Produto
 import br.com.vendasinteligentes.data.local.entity.RascunhoLivroCaixa
+import br.com.vendasinteligentes.data.local.entity.PalavraChaveProduto
+import br.com.vendasinteligentes.data.local.entity.PixRecebido
+import br.com.vendasinteligentes.data.local.entity.StatusCobranca
+import br.com.vendasinteligentes.data.local.entity.StatusPixRecebido
 import br.com.vendasinteligentes.data.local.entity.TipoMovimentacao
 import br.com.vendasinteligentes.data.local.entity.Venda
 import br.com.vendasinteligentes.data.local.model.ClienteComSaldo
 import br.com.vendasinteligentes.data.local.model.MovimentacaoComCliente
+import br.com.vendasinteligentes.data.local.model.MovimentacaoExtrato
 import br.com.vendasinteligentes.data.local.model.VendaComItens
+import br.com.vendasinteligentes.data.local.model.ResumoVendasProduto
+import br.com.vendasinteligentes.data.local.model.PalavraChaveComProduto
+import br.com.vendasinteligentes.domain.compra.LeitorCupomFiscal
 import br.com.vendasinteligentes.domain.parser.ItemInterpretado
 import br.com.vendasinteligentes.data.local.entity.CompraNota
 import br.com.vendasinteligentes.data.local.entity.ItemCompra
 import br.com.vendasinteligentes.data.local.model.CompraComItens
 import br.com.vendasinteligentes.util.Formatters
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 
 /**
  * Item digitado a partir de uma nota fiscal de compra.
@@ -37,6 +47,36 @@ data class ItemCompraEntrada(
         get() = if (quantidade > 0) (valorTotalCentavos + quantidade / 2) / quantidade else 0
 }
 
+/**
+ * Cópia de tudo o que a exclusão de uma venda alterou, para o botão "Desfazer" restaurar exatamente.
+ */
+/** Pagamento excluído, com o que for preciso para desfazer. */
+data class PagamentoExcluido(
+    val movimentacao: MovimentacaoConta,
+    val cobranca: CobrancaPix?,
+    val pixRecebidos: List<PixRecebido>,
+    /** Vendas que voltaram a "em aberto" -> quando constavam como pagas. */
+    val vendasDesmarcadas: Map<Long, Long>
+)
+
+data class VendaExcluida(
+    val vendaComItens: VendaComItens,
+    val movimentacoes: List<MovimentacaoConta>,
+    val cobrancasCanceladas: List<CobrancaPix>,
+    /** Outras vendas que passaram a constar como pagas porque o saldo zerou com a exclusão. */
+    val vendasQuitadasPelaExclusao: List<Long>
+) {
+    val vendaId: Long get() = vendaComItens.venda.id
+}
+
+/** Venda gravada a partir do livro-caixa (usada para oferecer o QR Pix logo após a compra). */
+data class VendaRegistrada(
+    val vendaId: Long,
+    val nomeCliente: String,
+    val valorTotalCentavos: Long,
+    val descricao: String
+)
+
 class VendasRepository(private val database: AppDatabase) {
 
     private val produtoDao = database.produtoDao()
@@ -50,6 +90,10 @@ class VendasRepository(private val database: AppDatabase) {
 
     val produtos: Flow<List<Produto>> = produtoDao.getAll()
 
+    /** Quantidade vendida e data de cada venda, por produto (vem das vendas gravadas). */
+    val resumoVendasPorProduto: Flow<Map<Long, ResumoVendasProduto>> =
+        vendaDao.observarVendasDeProdutos().map { ResumoVendasProduto.porProduto(it) }
+
     suspend fun getProdutosSync(): List<Produto> = produtoDao.getAllSync()
 
     suspend fun salvarProduto(produto: Produto) {
@@ -57,6 +101,10 @@ class VendasRepository(private val database: AppDatabase) {
         require(produto.custoAquisicaoCentavos >= 0) { "O custo de aquisição não pode ser negativo." }
         require(produto.precoVendaCentavos >= 0) { "O preço de venda não pode ser negativo." }
         require(produto.estoqueAtual >= 0) { "A quantidade em estoque não pode ser negativa." }
+        produto.precoPromocionalCentavos?.let { promo ->
+            require(promo >= 0) { "O preço promocional não pode ser negativo." }
+            require(promo < produto.precoVendaCentavos) { "O preço promocional deve ser menor que o preço normal." }
+        }
 
         val formatado = produto.copy(
             nome = produto.nome.trim(),
@@ -83,6 +131,9 @@ class VendasRepository(private val database: AppDatabase) {
 
     fun getMovimentacoesCliente(clienteId: Long): Flow<List<MovimentacaoConta>> =
         movimentacaoDao.getByClienteId(clienteId)
+
+    fun getExtratoCliente(clienteId: Long): Flow<List<MovimentacaoExtrato>> =
+        movimentacaoDao.getExtratoCliente(clienteId)
 
     suspend fun getClientesSync(): List<Cliente> = clienteDao.getAllSync()
 
@@ -179,7 +230,12 @@ class VendasRepository(private val database: AppDatabase) {
 
     // --- CONFIRMAÇÃO TRANSACIONAL ---
 
-    suspend fun confirmarOperacoes(itens: List<ItemInterpretado>): Result<Unit> {
+    /**
+     * Grava o lote do livro-caixa numa única transação.
+     * As compras do mesmo cliente no lote viram UMA venda (um ID, um QR), com um item por linha.
+     * Retorna as vendas criadas, na ordem em que aparecem no texto.
+     */
+    suspend fun confirmarOperacoes(itens: List<ItemInterpretado>): Result<List<VendaRegistrada>> {
         if (itens.isEmpty()) {
             return Result.failure(IllegalArgumentException("Nenhuma operação para confirmar."))
         }
@@ -190,66 +246,20 @@ class VendasRepository(private val database: AppDatabase) {
                 val dataHoraOcorrencia = rascunhoAtual?.dataHoraInicioRascunho ?: System.currentTimeMillis()
                 val dataHoraRegistro = System.currentTimeMillis()
 
+                val vendasRegistradas = mutableListOf<VendaRegistrada>()
+                val clientesComVendaGravada = mutableSetOf<Long>()
+
                 for (item in itens) {
                     // Localiza cliente pelo identificador normalizado ou cadastra de forma segura
                     val cliente = getOrCreateCliente(item.nomeCliente)
 
                     when (item) {
                         is ItemInterpretado.Compra -> {
-                            // Verifica estoque atualizado com o banco
-                            val produtoAtual = produtoDao.getById(item.produto.id)
-                                ?: error("Produto '${item.produto.nomeExibicao}' não foi encontrado no banco.")
-
-                            if (produtoAtual.estoqueAtual < item.quantidade) {
-                                error(
-                                    "Estoque insuficiente para o produto '${produtoAtual.nomeExibicao}'. " +
-                                    "Disponível: ${produtoAtual.estoqueAtual}, Solicitado: ${item.quantidade}."
-                                )
-                            }
-
-                            // 1. Atualiza estoque
-                            val novoEstoque = produtoAtual.estoqueAtual - item.quantidade
-                            produtoDao.atualizarEstoque(produtoAtual.id, novoEstoque)
-
-                            // 2. Registra Venda
-                            val vendaId = vendaDao.insertVenda(
-                                Venda(
-                                    clienteId = cliente.id,
-                                    dataHoraOcorrencia = dataHoraOcorrencia,
-                                    dataHoraRegistro = dataHoraRegistro,
-                                    valorTotalCentavos = item.valorTotalCentavos,
-                                    observacao = item.textoOriginal
-                                )
-                            )
-
-                            // 3. Registra ItemVenda com histórico imutável de preço e custo
-                            vendaDao.insertItens(
-                                listOf(
-                                    ItemVenda(
-                                        vendaId = vendaId,
-                                        produtoId = produtoAtual.id,
-                                        nomeProdutoSnapshot = produtoAtual.nome,
-                                        varianteSnapshot = produtoAtual.variante,
-                                        quantidade = item.quantidade,
-                                        precoUnitarioCentavos = produtoAtual.precoVendaCentavos,
-                                        custoUnitarioCentavos = produtoAtual.custoAquisicaoCentavos,
-                                        valorTotalItemCentavos = item.valorTotalCentavos
-                                    )
-                                )
-                            )
-
-                            // 4. Registra Débito na conta do cliente
-                            movimentacaoDao.insert(
-                                MovimentacaoConta(
-                                    clienteId = cliente.id,
-                                    tipo = TipoMovimentacao.COMPRA,
-                                    valorCentavos = item.valorTotalCentavos,
-                                    dataHoraOcorrencia = dataHoraOcorrencia,
-                                    dataHoraRegistro = dataHoraRegistro,
-                                    descricao = "Compra: ${item.quantidade}x ${produtoAtual.nomeExibicao}",
-                                    vendaId = vendaId
-                                )
-                            )
+                            // A venda do cliente é gravada inteira na primeira linha dele; as demais já entraram nela
+                            if (!clientesComVendaGravada.add(cliente.id)) continue
+                            val comprasDoCliente = itens.filterIsInstance<ItemInterpretado.Compra>()
+                                .filter { getOrCreateCliente(it.nomeCliente).id == cliente.id }
+                            vendasRegistradas += registrarVenda(cliente, comprasDoCliente, dataHoraOcorrencia, dataHoraRegistro)
                         }
 
                         is ItemInterpretado.Pagamento -> {
@@ -267,9 +277,239 @@ class VendasRepository(private val database: AppDatabase) {
                         }
                     }
                 }
+
+                // Pagamentos que zeram o saldo quitam todas as vendas do cliente
+                itens.filterIsInstance<ItemInterpretado.Pagamento>()
+                    .map { getOrCreateCliente(it.nomeCliente).id }
+                    .distinct()
+                    .forEach { marcarVendasQuitadasSeSaldoZerado(database, it, dataHoraRegistro) }
+
+                vendasRegistradas
             }
         }
     }
+
+    /** Baixa o estoque e grava uma venda com todos os itens do cliente, mais o débito na conta dele. */
+    private suspend fun registrarVenda(
+        cliente: Cliente,
+        compras: List<ItemInterpretado.Compra>,
+        dataHoraOcorrencia: Long,
+        dataHoraRegistro: Long
+    ): VendaRegistrada {
+        val itensVenda = mutableListOf<ItemVenda>()
+        val descricoes = mutableListOf<String>()
+
+        for (compra in compras) {
+            // Verifica estoque atualizado com o banco (já descontando linhas anteriores do mesmo lote)
+            val produtoAtual = produtoDao.getById(compra.produto.id)
+                ?: error("Produto '${compra.produto.nomeExibicao}' não foi encontrado no banco.")
+
+            if (produtoAtual.estoqueAtual < compra.quantidade) {
+                error(
+                    "Estoque insuficiente para o produto '${produtoAtual.nomeExibicao}'. " +
+                    "Disponível: ${produtoAtual.estoqueAtual}, Solicitado: ${compra.quantidade}."
+                )
+            }
+            produtoDao.atualizarEstoque(produtoAtual.id, produtoAtual.estoqueAtual - compra.quantidade)
+
+            // Histórico imutável de preço e custo; vendaId é preenchido depois de criar a venda
+            itensVenda += ItemVenda(
+                vendaId = 0,
+                produtoId = produtoAtual.id,
+                nomeProdutoSnapshot = produtoAtual.nome,
+                varianteSnapshot = produtoAtual.variante,
+                quantidade = compra.quantidade,
+                // Preço que apareceu na prévia (promocional, se havia promoção)
+                precoUnitarioCentavos = compra.precoUnitarioCentavos,
+                custoUnitarioCentavos = produtoAtual.custoAquisicaoCentavos,
+                valorTotalItemCentavos = compra.valorTotalCentavos,
+                precoNormalCentavos = if (compra.emPromocao) produtoAtual.precoVendaCentavos else null
+            )
+            descricoes += "${compra.quantidade}x ${produtoAtual.nomeExibicao}" +
+                if (compra.emPromocao) {
+                    " (promoção: ${Formatters.formatarMoeda(compra.precoUnitarioCentavos)} cada, " +
+                        "normal ${Formatters.formatarMoeda(produtoAtual.precoVendaCentavos)})"
+                } else {
+                    ""
+                }
+        }
+
+        val total = compras.sumOf { it.valorTotalCentavos }
+        val vendaId = vendaDao.insertVenda(
+            Venda(
+                clienteId = cliente.id,
+                dataHoraOcorrencia = dataHoraOcorrencia,
+                dataHoraRegistro = dataHoraRegistro,
+                valorTotalCentavos = total,
+                observacao = compras.joinToString("\n") { it.textoOriginal }
+            )
+        )
+        vendaDao.insertItens(itensVenda.map { it.copy(vendaId = vendaId) })
+
+        val descricao = "Compra: " + descricoes.joinToString(", ")
+        movimentacaoDao.insert(
+            MovimentacaoConta(
+                clienteId = cliente.id,
+                tipo = TipoMovimentacao.COMPRA,
+                valorCentavos = total,
+                dataHoraOcorrencia = dataHoraOcorrencia,
+                dataHoraRegistro = dataHoraRegistro,
+                descricao = descricao,
+                vendaId = vendaId
+            )
+        )
+        return VendaRegistrada(vendaId, cliente.nome, total, descricao)
+    }
+
+    // --- EXCLUSÃO DE VENDA ---
+
+    suspend fun getVenda(vendaId: Long): Venda? = vendaDao.getById(vendaId)
+
+    /**
+     * Exclui uma venda: devolve os itens ao estoque, remove o débito da conta do cliente
+     * e cancela as cobranças Pix pendentes que dependiam dela.
+     * Pagamentos já recebidos não são apagados: continuam na conta do cliente como crédito.
+     */
+    suspend fun excluirVenda(vendaId: Long): Result<VendaExcluida> = runCatching {
+        database.withTransaction {
+            val vendaComItens = vendaDao.getVendaComItensById(vendaId) ?: error("Venda #$vendaId não encontrada.")
+            val venda = vendaComItens.venda
+            val movimentacoes = movimentacaoDao.getCompraDaVenda(vendaId)
+            val emAbertoAntes = vendaDao.getIdsEmAberto(venda.clienteId).toSet()
+
+            for (item in vendaComItens.itens) {
+                val produto = produtoDao.getById(item.produtoId) ?: continue
+                produtoDao.atualizarEstoque(produto.id, produto.estoqueAtual + item.quantidade)
+            }
+
+            movimentacaoDao.deleteCompraDaVenda(vendaId)
+            vendaDao.deleteItens(vendaId)
+            vendaDao.deleteById(vendaId)
+
+            // QR desta venda deixa de valer; o da dívida total também, porque o valor da dívida mudou
+            val pixDao = database.pixDao()
+            val pendentes = listOfNotNull(pixDao.getPendentePorVenda(vendaId)) +
+                pixDao.getPendentesDividaCliente(venda.clienteId)
+            pendentes.forEach { pixDao.atualizarCobranca(it.copy(status = StatusCobranca.CANCELADA)) }
+
+            marcarVendasQuitadasSeSaldoZerado(database, venda.clienteId, System.currentTimeMillis())
+            val quitadas = emAbertoAntes - vendaId - vendaDao.getIdsEmAberto(venda.clienteId).toSet()
+
+            VendaExcluida(vendaComItens, movimentacoes, pendentes, quitadas.toList())
+        }
+    }
+
+    /**
+     * Exclui um dinheiro recebido (pagamento) lançado por engano. O valor volta a constar como
+     * dívida; as vendas que esse pagamento tinha quitado voltam a "em aberto" (se o cliente ainda
+     * deve algo); a cobrança Pix ligada a ele é cancelada e o Pix lido da notificação fica ignorado.
+     */
+    suspend fun excluirPagamento(movimentacaoId: Long): Result<PagamentoExcluido> = runCatching {
+        database.withTransaction {
+            val mov = movimentacaoDao.getById(movimentacaoId) ?: error("Pagamento não encontrado.")
+            check(mov.tipo == TipoMovimentacao.PAGAMENTO) { "Só dá para excluir aqui dinheiro recebido." }
+            val pixDao = database.pixDao()
+            val cobranca = pixDao.getCobrancaPorMovimentacao(movimentacaoId)
+            val pixRecebidos = cobranca?.let { pixDao.getPixRecebidosPorCobranca(it.id) } ?: emptyList()
+
+            movimentacaoDao.deleteById(movimentacaoId)
+
+            cobranca?.let {
+                pixDao.atualizarCobranca(it.copy(status = StatusCobranca.CANCELADA, movimentacaoId = null))
+            }
+            pixRecebidos.forEach {
+                pixDao.atualizarPixRecebido(it.copy(status = StatusPixRecebido.IGNORADO, cobrancaId = null))
+            }
+
+            // Vendas que este pagamento marcou como pagas (mesmo momento do pagamento ou do lançamento)
+            val momentos = listOfNotNull(mov.dataHoraOcorrencia, mov.dataHoraRegistro, cobranca?.dataHoraPagamento).distinct()
+            val marcadas = (vendaDao.getPagasEm(mov.clienteId, momentos) +
+                listOfNotNull(cobranca?.vendaId?.let { vendaDao.getById(it) }))
+                .filter { it.dataHoraPagamento != null }
+                .distinctBy { it.id }
+            val saldo = movimentacaoDao.calcularSaldoCliente(mov.clienteId)
+            val desmarcadas = if (saldo < 0) marcadas else emptyList()
+            desmarcadas.forEach { vendaDao.definirPagamento(it.id, null) }
+
+            PagamentoExcluido(
+                movimentacao = mov,
+                cobranca = cobranca,
+                pixRecebidos = pixRecebidos,
+                vendasDesmarcadas = desmarcadas.associate { it.id to it.dataHoraPagamento!! }
+            )
+        }
+    }
+
+    /** Desfaz a exclusão de um pagamento: volta tudo como estava. */
+    suspend fun restaurarPagamento(excluido: PagamentoExcluido): Result<Unit> = runCatching {
+        database.withTransaction {
+            check(movimentacaoDao.getById(excluido.movimentacao.id) == null) { "Este pagamento já existe." }
+            movimentacaoDao.insert(excluido.movimentacao)
+            val pixDao = database.pixDao()
+            excluido.cobranca?.let { pixDao.atualizarCobranca(it) }
+            excluido.pixRecebidos.forEach { pixDao.atualizarPixRecebido(it) }
+            excluido.vendasDesmarcadas.forEach { (vendaId, pagaEm) -> vendaDao.definirPagamento(vendaId, pagaEm) }
+        }
+    }
+
+    /** Desfaz uma exclusão: recria a venda com o mesmo número, itens e débito, e reverte estoque e cobranças. */
+    suspend fun restaurarVenda(excluida: VendaExcluida): Result<Unit> = runCatching {
+        database.withTransaction {
+            check(vendaDao.getById(excluida.vendaId) == null) { "A Venda #${excluida.vendaId} já existe." }
+
+            for (item in excluida.vendaComItens.itens) {
+                val produto = produtoDao.getById(item.produtoId)
+                    ?: error("O produto '${item.nomeProdutoSnapshot}' foi excluído; não dá para restaurar a venda.")
+                check(produto.estoqueAtual >= item.quantidade) {
+                    "Estoque de '${produto.nomeExibicao}' insuficiente para restaurar a venda " +
+                        "(disponível: ${produto.estoqueAtual}, necessário: ${item.quantidade})."
+                }
+                produtoDao.atualizarEstoque(produto.id, produto.estoqueAtual - item.quantidade)
+            }
+
+            vendaDao.insertVenda(excluida.vendaComItens.venda)
+            vendaDao.insertItens(excluida.vendaComItens.itens)
+            excluida.movimentacoes.forEach { movimentacaoDao.insert(it) }
+
+            if (excluida.vendasQuitadasPelaExclusao.isNotEmpty()) {
+                vendaDao.desmarcarPagas(excluida.vendasQuitadasPelaExclusao)
+            }
+
+            // Reabre as cobranças que a exclusão cancelou, se ninguém mexeu nelas depois
+            val pixDao = database.pixDao()
+            for (cobranca in excluida.cobrancasCanceladas) {
+                val atual = pixDao.getCobranca(cobranca.id) ?: continue
+                if (atual.status == StatusCobranca.CANCELADA) {
+                    pixDao.atualizarCobranca(atual.copy(status = StatusCobranca.PENDENTE))
+                }
+            }
+        }
+    }
+
+    // --- PALAVRAS-CHAVE DA NOTA FISCAL ---
+
+    val palavrasChave: Flow<List<PalavraChaveComProduto>> = database.palavraChaveDao().observarTodas()
+
+    suspend fun getPalavrasChaveSync(): List<PalavraChaveProduto> = database.palavraChaveDao().getTodasSync()
+
+    /** Cadastra uma palavra-chave para o produto. Falha se ela já estiver ligada a outro produto. */
+    suspend fun adicionarPalavraChave(termo: String, produtoId: Long): Result<Unit> = runCatching {
+        val texto = termo.trim().replace(Regex("""\s+"""), " ")
+        val normalizado = LeitorCupomFiscal.normalizarTermo(texto)
+        require(normalizado.isNotEmpty()) { "Digite uma palavra-chave com pelo menos 2 letras." }
+        val dao = database.palavraChaveDao()
+        dao.getPorTermo(normalizado)?.let { existente ->
+            val produto = produtoDao.getById(existente.produtoId)
+            error(
+                if (existente.produtoId == produtoId) "Essa palavra-chave já está cadastrada para este produto."
+                else "\"${existente.termo}\" já está ligada a ${produto?.nomeExibicao ?: "outro produto"}. Exclua lá antes."
+            )
+        }
+        checkNotNull(produtoDao.getById(produtoId)) { "Produto não encontrado." }
+        dao.inserir(PalavraChaveProduto(termo = texto, termoNormalizado = normalizado, produtoId = produtoId))
+    }
+
+    suspend fun excluirPalavraChave(id: Long) = database.palavraChaveDao().excluir(id)
 
     // --- HISTÓRICO ---
 

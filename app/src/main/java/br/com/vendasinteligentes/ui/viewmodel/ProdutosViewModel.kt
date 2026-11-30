@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import br.com.vendasinteligentes.data.local.entity.Produto
+import br.com.vendasinteligentes.data.local.model.ResumoVendasProduto
 import br.com.vendasinteligentes.data.repository.VendasRepository
 import br.com.vendasinteligentes.domain.parser.LivroCaixaParser
 import br.com.vendasinteligentes.util.Formatters
@@ -20,7 +21,11 @@ data class ProdutosUiState(
     val termoBusca: String = "",
     val produtoEmEdicao: Produto? = null,
     val mostrarDialogo: Boolean = false,
-    val erro: String? = null
+    val erro: String? = null,
+    /** Quantidade vendida e datas das vendas, por id do produto. */
+    val vendasPorProduto: Map<Long, ResumoVendasProduto> = emptyMap(),
+    /** Lista completa, sem o filtro da busca (para o histórico do produto). */
+    val todosProdutos: List<Produto> = emptyList()
 )
 
 class ProdutosViewModel(private val repository: VendasRepository) : ViewModel() {
@@ -48,11 +53,14 @@ class ProdutosViewModel(private val repository: VendasRepository) : ViewModel() 
         }
         ProdutosUiState(
             produtos = filtrados,
+            todosProdutos = lista,
             termoBusca = busca,
             produtoEmEdicao = emEdicao,
             mostrarDialogo = dialogo,
             erro = erroMsg
         )
+    }.combine(repository.resumoVendasPorProduto) { estado, vendas ->
+        estado.copy(vendasPorProduto = vendas)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
@@ -86,7 +94,8 @@ class ProdutosViewModel(private val repository: VendasRepository) : ViewModel() 
         variante: String?,
         custoTexto: String,
         precoTexto: String,
-        estoqueTexto: String
+        estoqueTexto: String,
+        promocaoTexto: String = ""
     ) {
         if (nome.isBlank()) {
             _erro.value = "O nome do produto é obrigatório."
@@ -103,6 +112,22 @@ class ProdutosViewModel(private val repository: VendasRepository) : ViewModel() 
         if (precoCentavos == null || precoCentavos < 0) {
             _erro.value = "Preço de venda inválido."
             return
+        }
+
+        // Campo vazio = sem promoção
+        val promocaoCentavos = if (promocaoTexto.isBlank()) {
+            null
+        } else {
+            val valor = LivroCaixaParser.parseValorCentavos(promocaoTexto)
+            if (valor == null || valor < 0) {
+                _erro.value = "Preço promocional inválido."
+                return
+            }
+            if (valor >= precoCentavos) {
+                _erro.value = "O preço promocional deve ser menor que o preço normal."
+                return
+            }
+            valor
         }
 
         val estoque = estoqueTexto.trim().toIntOrNull()
@@ -125,13 +150,24 @@ class ProdutosViewModel(private val repository: VendasRepository) : ViewModel() 
                     variante = variante,
                     custoAquisicaoCentavos = custoCentavos,
                     precoVendaCentavos = precoCentavos,
-                    estoqueAtual = estoque
+                    estoqueAtual = estoque,
+                    precoPromocionalCentavos = promocaoCentavos
                 )
 
                 repository.salvarProduto(produtoParaSalvar)
                 fecharDialogo()
             } catch (e: Exception) {
                 _erro.value = e.message ?: "Erro ao salvar produto."
+            }
+        }
+    }
+
+    fun encerrarPromocao(produto: Produto) {
+        viewModelScope.launch {
+            try {
+                repository.salvarProduto(produto.copy(precoPromocionalCentavos = null))
+            } catch (e: Exception) {
+                _erro.value = e.message ?: "Erro ao encerrar a promoção."
             }
         }
     }

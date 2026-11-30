@@ -20,10 +20,19 @@ data class Produto(
     val variante: String? = null,
     val custoAquisicaoCentavos: Long,
     val precoVendaCentavos: Long,
-    val estoqueAtual: Int
+    val estoqueAtual: Int,
+    /** Preço de promoção. Enquanto preenchido, as vendas usam este valor no lugar do preço normal. */
+    val precoPromocionalCentavos: Long? = null
 ) {
+    val emPromocao: Boolean
+        get() = precoPromocionalCentavos != null
+
+    /** Preço cobrado agora: o promocional, se houver, senão o normal. */
+    val precoEfetivoCentavos: Long
+        get() = precoPromocionalCentavos ?: precoVendaCentavos
+
     val margemBrutaCentavos: Long
-        get() = precoVendaCentavos - custoAquisicaoCentavos
+        get() = precoEfetivoCentavos - custoAquisicaoCentavos
 
     val nomeExibicao: String
         get() = if (variante.isNullOrBlank()) nome else "$nome ($variante)"

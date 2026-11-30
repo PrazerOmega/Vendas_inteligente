@@ -15,6 +15,16 @@ object Formatters {
         return currencyFormat.format(valor)
     }
 
+    /**
+     * Valor para preencher um campo de texto editável: "8,00", "1234,50".
+     * Sem "R$" e sem separador de milhar, para o LivroCaixaParser.parseValorCentavos ler de volta.
+     */
+    fun formatarValorEditavel(centavos: Long): String {
+        val sinal = if (centavos < 0) "-" else ""
+        val abs = Math.abs(centavos)
+        return "$sinal${abs / 100},${(abs % 100).toString().padStart(2, '0')}"
+    }
+
     fun formatarDataHora(timestamp: Long): String {
         val sdf = SimpleDateFormat("dd/MM/yyyy HH:mm", ptBrLocale)
         return sdf.format(Date(timestamp))

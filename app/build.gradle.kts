@@ -14,6 +14,8 @@ android {
         targetSdk = 34
         versionCode = 1
         versionName = "1.0"
+        // O app é só em português: não empacota as traduções das bibliotecas
+        resourceConfigurations += listOf("pt")
         vectorDrawables {
             useSupportLibrary = true
         }
@@ -21,8 +23,13 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // R8: remove código e recursos não usados e otimiza o resto (APK menor e mais rápido)
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // Uso pessoal: assina com a mesma chave do debug para atualizar por cima sem perder
+            // os dados. Para publicar na Play Store, troque por uma chave de release própria.
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
     compileOptions {
@@ -77,6 +84,12 @@ dependencies {
     val roomVersion = "2.6.1"
     implementation("androidx.room:room-runtime:$roomVersion")
     implementation("androidx.room:room-ktx:$roomVersion")
+
+    // Geração da imagem do QR code Pix (somente o núcleo, sem câmera/leitor)
+    implementation("com.google.zxing:core:3.5.3")
+
+    // Leitura de texto da foto do cupom (ML Kit, roda no aparelho; o modelo vem pelo Google Play Services)
+    implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.0")
     ksp("androidx.room:room-compiler:$roomVersion")
 
     testImplementation("junit:junit:4.13.2")

@@ -1,6 +1,15 @@
 package br.com.vendasinteligentes.ui.screens
 
 import androidx.activity.compose.BackHandler
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.clickable
@@ -79,7 +88,7 @@ import br.com.vendasinteligentes.ui.viewmodel.ItemNotaFormulario
 import br.com.vendasinteligentes.util.Formatters
 
 @Composable
-fun CompraNotaScreen(viewModel: CompraNotaViewModel) {
+fun CompraNotaScreen(viewModel: CompraNotaViewModel, onAbrirPalavrasChave: () -> Unit = {}) {
     val state by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -109,9 +118,9 @@ fun CompraNotaScreen(viewModel: CompraNotaViewModel) {
     ) { paddingValues ->
         Box(modifier = Modifier.padding(paddingValues)) {
             if (formulario == null) {
-                ListaCompras(state = state, onExcluir = viewModel::solicitarExclusao)
+                ListaCompras(state = state, onExcluir = viewModel::solicitarExclusao, onAbrirPalavrasChave = onAbrirPalavrasChave)
             } else {
-                FormularioNotaContent(form = formulario, viewModel = viewModel)
+                FormularioNotaContent(form = formulario, viewModel = viewModel, onAbrirPalavrasChave = onAbrirPalavrasChave)
 
                 formulario.itemDialogoChave?.let { chave ->
                     ItemNotaDialog(
@@ -153,18 +162,22 @@ fun CompraNotaScreen(viewModel: CompraNotaViewModel) {
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun ListaCompras(state: CompraNotaUiState, onExcluir: (CompraComItens) -> Unit) {
+private fun ListaCompras(state: CompraNotaUiState, onExcluir: (CompraComItens) -> Unit, onAbrirPalavrasChave: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp)
     ) {
         Spacer(Modifier.height(16.dp))
-        Text(
-            text = "Compras (Notas Fiscais)",
-            style = MaterialTheme.typography.headlineMedium,
-            fontWeight = FontWeight.Bold
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "Compras (Notas Fiscais)",
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        TextButton(onClick = onAbrirPalavrasChave) { Text("Palavras-chave da NF") }
         Spacer(Modifier.height(12.dp))
 
         ResumoGastosCard(
@@ -340,7 +353,7 @@ private fun CompraCard(compra: CompraComItens, onExcluir: () -> Unit) {
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun FormularioNotaContent(form: FormularioNota, viewModel: CompraNotaViewModel) {
+private fun FormularioNotaContent(form: FormularioNota, viewModel: CompraNotaViewModel, onAbrirPalavrasChave: () -> Unit) {
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
@@ -392,6 +405,9 @@ private fun FormularioNotaContent(form: FormularioNota, viewModel: CompraNotaVie
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done)
                 )
             }
+
+            Spacer(Modifier.height(4.dp))
+            LerCupomPorFoto(form = form, viewModel = viewModel, onAbrirPalavrasChave = onAbrirPalavrasChave)
 
             Spacer(Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -479,6 +495,15 @@ private fun ItemNotaCard(item: ItemNotaFormulario, onEditar: () -> Unit, onRemov
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                item.textoLido?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
             Text(
                 Formatters.formatarMoeda(item.valorTotalCentavos),
@@ -715,4 +740,91 @@ private fun ItemNotaDialog(
             TextButton(onClick = onCancelar) { Text("Cancelar") }
         }
     )
+}
+
+/** Botões para tirar ou escolher a foto do cupom, e o resultado da leitura. */
+@Composable
+private fun LerCupomPorFoto(form: FormularioNota, viewModel: CompraNotaViewModel, onAbrirPalavrasChave: () -> Unit) {
+    val context = LocalContext.current
+    var fotoPendente by rememberSaveable { mutableStateOf<String?>(null) }
+    var mostrarTextoLido by remember { mutableStateOf(false) }
+
+    if (mostrarTextoLido) {
+        AlertDialog(
+            onDismissRequest = { mostrarTextoLido = false },
+            title = { Text("Texto lido da foto") },
+            text = {
+                Text(
+                    form.linhasLidasFoto.joinToString("\n"),
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.verticalScroll(rememberScrollState())
+                )
+            },
+            confirmButton = { TextButton(onClick = { mostrarTextoLido = false }) { Text("Fechar") } }
+        )
+    }
+
+    val tirarFoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val uri = fotoPendente
+        fotoPendente = null
+        if (ok && uri != null) viewModel.lerFoto(Uri.parse(uri))
+    }
+    val escolherFoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) viewModel.lerFoto(uri)
+    }
+
+    Card(
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Ler cupom por foto", fontWeight = FontWeight.Bold)
+            Text(
+                "Fotografe o cupom inteiro, reto e bem iluminado. Os itens lidos entram abaixo para você conferir.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        val pasta = File(context.cacheDir, "fotos").apply { mkdirs() }
+                        val arquivo = File(pasta, "cupom_${System.currentTimeMillis()}.jpg")
+                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fotos", arquivo)
+                        fotoPendente = uri.toString()
+                        tirarFoto.launch(uri)
+                    },
+                    enabled = !form.lendoFoto,
+                    modifier = Modifier.weight(1f)
+                ) { Text("Tirar foto") }
+                OutlinedButton(
+                    onClick = {
+                        escolherFoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
+                    enabled = !form.lendoFoto,
+                    modifier = Modifier.weight(1f)
+                ) { Text("Escolher foto") }
+            }
+            if (form.lendoFoto) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Text("Lendo o cupom…", style = MaterialTheme.typography.bodySmall)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onAbrirPalavrasChave) { Text("Palavras-chave") }
+                if (form.linhasLidasFoto.isNotEmpty()) {
+                    TextButton(onClick = { mostrarTextoLido = true }) { Text("Ver texto lido") }
+                }
+                if (form.itens.any { it.produtoId == null && it.descricaoCupom != null }) {
+                    TextButton(onClick = viewModel::reconhecerNovamente, enabled = !form.lendoFoto) { Text("Reconhecer de novo") }
+                }
+            }
+            form.avisoFoto?.let { aviso ->
+                Row(verticalAlignment = Alignment.Top) {
+                    Text(aviso, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    IconButton(onClick = viewModel::fecharAvisoFoto, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = "Fechar aviso", modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+        }
+    }
 }
