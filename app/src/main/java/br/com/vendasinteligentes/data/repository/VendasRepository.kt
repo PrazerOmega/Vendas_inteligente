@@ -59,6 +59,12 @@ data class PagamentoExcluido(
     val vendasDesmarcadas: Map<Long, Long>
 )
 
+/** O que a exclusão de um cliente mudou, para dar para desfazer. */
+data class ClienteExcluido(
+    val cliente: Cliente,
+    val cobrancasCanceladas: List<CobrancaPix>
+)
+
 data class VendaExcluida(
     val vendaComItens: VendaComItens,
     val movimentacoes: List<MovimentacaoConta>,
@@ -201,8 +207,49 @@ class VendasRepository(private val database: AppDatabase) {
         }
     }
 
-    suspend fun excluirCliente(cliente: Cliente) {
-        clienteDao.delete(cliente)
+    /**
+     * Exclui um cliente: ele some das listas e a dívida (ou o crédito) dele deixa de aparecer.
+     * As vendas e pagamentos continuam no histórico, em nome de "Cliente excluído", para não
+     * mexer no estoque nem nas vendas de cada produto. Os QRs Pix pendentes dele são cancelados.
+     */
+    suspend fun excluirCliente(clienteId: Long): Result<ClienteExcluido> = runCatching {
+        database.withTransaction {
+            val cliente = clienteDao.getById(clienteId) ?: error("Cliente não encontrado.")
+            check(!cliente.excluido) { "Este cliente já foi excluído." }
+
+            val pixDao = database.pixDao()
+            val pendentes = pixDao.getPendentesDoCliente(clienteId)
+            pendentes.forEach { pixDao.atualizarCobranca(it.copy(status = StatusCobranca.CANCELADA)) }
+
+            clienteDao.update(
+                cliente.copy(
+                    nome = Cliente.NOME_EXCLUIDO,
+                    nomeNormalizado = Cliente.PREFIXO_EXCLUIDO + cliente.id
+                )
+            )
+            ClienteExcluido(cliente, pendentes)
+        }
+    }
+
+    /** Desfaz a exclusão: o cliente volta com o mesmo nome, saldo e QRs pendentes. */
+    suspend fun restaurarCliente(excluido: ClienteExcluido): Result<Unit> = runCatching {
+        database.withTransaction {
+            val original = excluido.cliente
+            val ocupado = clienteDao.findByNomeNormalizado(original.nomeNormalizado)
+            check(ocupado == null) {
+                "Já existe outro cliente chamado \"${ocupado!!.nome}\". Renomeie ou exclua esse antes de desfazer."
+            }
+            clienteDao.update(original)
+
+            val pixDao = database.pixDao()
+            for (cobranca in excluido.cobrancasCanceladas) {
+                val atual = pixDao.getCobranca(cobranca.id) ?: continue
+                if (atual.status == StatusCobranca.CANCELADA) {
+                    pixDao.atualizarCobranca(atual.copy(status = StatusCobranca.PENDENTE))
+                }
+            }
+            atualizarVendasECobrancas(database, original.id, System.currentTimeMillis())
+        }
     }
 
     // --- RASCUNHO LIVRO-CAIXA ---

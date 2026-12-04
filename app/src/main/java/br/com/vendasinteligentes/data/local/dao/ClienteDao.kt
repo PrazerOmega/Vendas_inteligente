@@ -12,10 +12,12 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface ClienteDao {
-    @Query("SELECT * FROM clientes ORDER BY nome COLLATE NOCASE ASC")
+    // Clientes excluídos (nomeNormalizado começando com Cliente.PREFIXO_EXCLUIDO) ficam fora das listas
+
+    @Query("SELECT * FROM clientes WHERE nomeNormalizado NOT LIKE '#excluido#%' ORDER BY nome COLLATE NOCASE ASC")
     fun getAll(): Flow<List<Cliente>>
 
-    @Query("SELECT * FROM clientes ORDER BY nome COLLATE NOCASE ASC")
+    @Query("SELECT * FROM clientes WHERE nomeNormalizado NOT LIKE '#excluido#%' ORDER BY nome COLLATE NOCASE ASC")
     suspend fun getAllSync(): List<Cliente>
 
     @Query("SELECT * FROM clientes WHERE id = :id LIMIT 1")
@@ -32,6 +34,7 @@ interface ClienteDao {
                COALESCE(SUM(CASE WHEN m.tipo = 'PAGAMENTO' THEN m.valorCentavos ELSE -m.valorCentavos END), 0) AS saldoCentavos
         FROM clientes c
         LEFT JOIN movimentacoes_conta m ON m.clienteId = c.id
+        WHERE c.nomeNormalizado NOT LIKE '#excluido#%'
         GROUP BY c.id
         ORDER BY c.nome COLLATE NOCASE ASC
     """)

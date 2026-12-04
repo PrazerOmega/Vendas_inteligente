@@ -60,6 +60,8 @@ fun ClientesScreen(viewModel: ClientesViewModel, onAbrirPix: () -> Unit) {
     val mensagem by viewModel.mensagem.collectAsState()
     val ultimaExclusao by viewModel.ultimaExclusao.collectAsState()
     var vendaParaExcluir by remember { mutableStateOf<VendaParaExcluir?>(null) }
+    val clienteExcluido by viewModel.clienteExcluido.collectAsState()
+    var clienteParaExcluir by remember { mutableStateOf<ClienteComSaldo?>(null) }
 
     Scaffold(
         floatingActionButton = {
@@ -101,6 +103,37 @@ fun ClientesScreen(viewModel: ClientesViewModel, onAbrirPix: () -> Unit) {
                 shape = RoundedCornerShape(12.dp),
                 singleLine = true
             )
+
+            clienteExcluido?.let { excluido ->
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.inverseSurface),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "${excluido.cliente.nome} excluído",
+                            color = MaterialTheme.colorScheme.inverseOnSurface,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { viewModel.desfazerExclusaoCliente() }) {
+                            Text("Desfazer", color = MaterialTheme.colorScheme.inversePrimary)
+                        }
+                        IconButton(onClick = { viewModel.descartarDesfazerCliente() }) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Fechar",
+                                tint = MaterialTheme.colorScheme.inverseOnSurface
+                            )
+                        }
+                    }
+                }
+            }
 
             if (state.clientesComSaldo.isEmpty()) {
                 Box(
@@ -297,6 +330,40 @@ fun ClientesScreen(viewModel: ClientesViewModel, onAbrirPix: () -> Unit) {
                     TextButton(onClick = { viewModel.selecionarCliente(null) }) {
                         Text("Fechar")
                     }
+                },
+                dismissButton = {
+                    TextButton(onClick = { clienteParaExcluir = selecionado }) {
+                        Text("Excluir cliente", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            )
+        }
+
+        clienteParaExcluir?.let { alvo ->
+            val oQueSome = when (alvo.statusSaldo) {
+                StatusSaldo.DEVEDOR -> "A dívida de ${Formatters.formatarMoeda(-alvo.saldoCentavos)} será apagada."
+                StatusSaldo.CREDOR -> "O crédito de ${Formatters.formatarMoeda(alvo.saldoCentavos)} será apagado."
+                StatusSaldo.QUITADO -> "A conta dele está quitada."
+            }
+            AlertDialog(
+                onDismissRequest = { clienteParaExcluir = null },
+                title = { Text("Excluir ${alvo.cliente.nome}?") },
+                text = {
+                    Text(
+                        "$oQueSome\n\nAs vendas e pagamentos continuam no Histórico como " +
+                            "\"Cliente excluído\", e o estoque não muda."
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        viewModel.excluirCliente(alvo.cliente.id)
+                        clienteParaExcluir = null
+                    }) {
+                        Text("Excluir", color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { clienteParaExcluir = null }) { Text("Cancelar") }
                 }
             )
         }

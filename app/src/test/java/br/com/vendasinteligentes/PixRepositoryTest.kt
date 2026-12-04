@@ -525,4 +525,81 @@ class PixRepositoryTest {
         assertEquals(StatusCobranca.CANCELADA, status(qrCheio))
         assertEquals(500L, pix.observarCobranca(qrNovo).first()!!.cobranca.valorCentavos)
     }
+
+    // --- EXCLUIR CLIENTE ---
+
+    @Test
+    fun excluirCliente_someDasListasEADividaSome_vendasFicamNoHistoricoEEstoqueNaoMuda() = runTest {
+        lancar("Ana comprou 2 amendoins")
+        lancar("Bia comprou 1 refrigerante")
+        val anaId = clienteId("Ana")
+        val qr = pix.gerarCobrancaVenda(vendaIds("Ana").single())
+        val amendoimId = vendas.getProdutosSync().first { it.nome == "Amendoim" }.id
+
+        val excluido = vendas.excluirCliente(anaId).getOrThrow()
+
+        assertEquals("Ana", excluido.cliente.nome)
+        assertEquals(listOf("Bia"), vendas.clientesComSaldo.first().map { it.cliente.nome })
+        assertEquals(listOf("Bia"), vendas.getClientesSync().map { it.nome })
+        // A venda continua no histórico, em nome de "Cliente excluído"
+        val historico = vendas.todasMovimentacoesComCliente.first()
+        assertEquals(2, historico.size)
+        assertEquals("Cliente excluído", historico.single { it.movimentacao.clienteId == anaId }.cliente.nome)
+        // Estoque e vendas do produto não mudam
+        assertEquals(98, vendas.getProdutosSync().first { it.id == amendoimId }.estoqueAtual)
+        assertEquals(2, vendas.resumoVendasPorProduto.first()[amendoimId]!!.totalVendido)
+        // O QR pendente dela é cancelado e um Pix de 7 reais não cai mais nela
+        assertEquals(StatusCobranca.CANCELADA, status(qr))
+        assertTrue(receber(700, null) is ResultadoPixRecebido.SemCobranca)
+    }
+
+    @Test
+    fun excluirCliente_mesmoNomeDepoisViraClienteNovoSemADividaAntiga() = runTest {
+        lancar("Ana comprou 2 amendoins")
+        vendas.excluirCliente(clienteId("Ana")).getOrThrow()
+
+        lancar("Ana comprou 1 refrigerante")
+
+        assertEquals(-500L, saldo("Ana"))
+        assertEquals(1, vendas.getClientesSync().size)
+    }
+
+    @Test
+    fun excluirCliente_textoDoLivroCaixaNaoCaiNoClienteExcluido() = runTest {
+        lancar("Ana comprou 2 amendoins")
+        val anaId = clienteId("Ana")
+        vendas.excluirCliente(anaId).getOrThrow()
+
+        lancar("Cliente excluído comprou 1 amendoim")
+
+        val novo = vendas.getClientesSync().single()
+        assertTrue(novo.id != anaId)
+        assertEquals(-350L, saldo(novo.nome))
+    }
+
+    @Test
+    fun desfazerExclusaoDeCliente_voltaNomeSaldoEQrPendente() = runTest {
+        lancar("Ana comprou 2 amendoins")
+        val qr = pix.gerarCobrancaVenda(vendaIds("Ana").single())
+        val excluido = vendas.excluirCliente(clienteId("Ana")).getOrThrow()
+
+        vendas.restaurarCliente(excluido).getOrThrow()
+
+        assertEquals(listOf("Ana"), vendas.getClientesSync().map { it.nome })
+        assertEquals(-700L, saldo("Ana"))
+        assertEquals(StatusCobranca.PENDENTE, status(qr))
+    }
+
+    @Test
+    fun desfazerExclusaoDeCliente_comNomeJaUsadoPorOutro_falhaSemMexerEmNada() = runTest {
+        lancar("Ana comprou 2 amendoins")
+        val excluido = vendas.excluirCliente(clienteId("Ana")).getOrThrow()
+        lancar("Ana comprou 1 refrigerante")
+
+        val erro = vendas.restaurarCliente(excluido).exceptionOrNull()
+
+        assertTrue(erro?.message, erro?.message?.contains("Já existe outro cliente") == true)
+        assertEquals(-500L, saldo("Ana"))
+        assertEquals(1, vendas.getClientesSync().size)
+    }
 }

@@ -8,6 +8,7 @@ import br.com.vendasinteligentes.data.local.model.ClienteComSaldo
 import br.com.vendasinteligentes.data.local.model.CobrancaComCliente
 import br.com.vendasinteligentes.data.local.model.MovimentacaoExtrato
 import br.com.vendasinteligentes.data.repository.PixRepository
+import br.com.vendasinteligentes.data.repository.ClienteExcluido
 import br.com.vendasinteligentes.data.repository.VendaExcluida
 import br.com.vendasinteligentes.data.repository.VendasRepository
 import br.com.vendasinteligentes.util.Formatters
@@ -163,6 +164,36 @@ class ClientesViewModel(
                 _mensagem.value = "Não foi possível desfazer: ${it.message}"
             }
         }
+    }
+
+    private val _clienteExcluido = MutableStateFlow<ClienteExcluido?>(null)
+    /** Último cliente excluído, enquanto ainda dá para desfazer. */
+    val clienteExcluido: StateFlow<ClienteExcluido?> = _clienteExcluido
+
+    fun excluirCliente(clienteId: Long) {
+        viewModelScope.launch {
+            repository.excluirCliente(clienteId)
+                .onSuccess {
+                    _clienteSelecionadoId.value = null
+                    _ultimaExclusao.value = null
+                    _clienteExcluido.value = it
+                }
+                .onFailure { _mensagem.value = it.message ?: "Não foi possível excluir o cliente." }
+        }
+    }
+
+    fun desfazerExclusaoCliente() {
+        val excluido = _clienteExcluido.value ?: return
+        _clienteExcluido.value = null
+        viewModelScope.launch {
+            repository.restaurarCliente(excluido).onFailure {
+                _mensagem.value = "Não foi possível desfazer: ${it.message}"
+            }
+        }
+    }
+
+    fun descartarDesfazerCliente() {
+        _clienteExcluido.value = null
     }
 
     fun limparMensagem() {
