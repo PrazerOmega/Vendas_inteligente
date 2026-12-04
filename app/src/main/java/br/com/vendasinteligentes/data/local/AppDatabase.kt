@@ -265,7 +265,9 @@ abstract class AppDatabase : RoomDatabase() {
                     "vendas_inteligentes.db"
                 )
                     .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
-                    .fallbackToDestructiveMigration()
+                    // Sem fallbackToDestructiveMigration de propósito: o banco guarda dívidas e vendas reais.
+                    // Se faltar uma migração (ou instalarem um APK mais antigo), o app para com erro e os
+                    // dados ficam intactos no aparelho até a migração ser escrita, em vez de apagar tudo.
                     .build()
                 INSTANCE = instance
                 instance
