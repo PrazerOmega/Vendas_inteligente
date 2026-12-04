@@ -1,1 +1,1 @@
-# Regras específicas do projeto (minify desativado no momento).
+# Regras específicas do projeto. Room, ML Kit e Compose já trazem as próprias regras do R8.

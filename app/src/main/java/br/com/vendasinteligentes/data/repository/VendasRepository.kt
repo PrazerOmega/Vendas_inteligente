@@ -118,7 +118,14 @@ class VendasRepository(private val database: AppDatabase) {
         }
     }
 
-    suspend fun excluirProduto(produto: Produto) {
+    /**
+     * Exclui um produto que nunca foi vendido. Produto com vendas não pode sair do banco
+     * (o histórico das vendas aponta para ele), então a exclusão é recusada com uma mensagem clara.
+     */
+    suspend fun excluirProduto(produto: Produto) = database.withTransaction {
+        check(vendaDao.contarItensDoProduto(produto.id) == 0) {
+            "\"${produto.nomeExibicao}\" já tem vendas registradas e não pode ser excluído."
+        }
         produtoDao.delete(produto)
     }
 
@@ -283,6 +290,9 @@ class VendasRepository(private val database: AppDatabase) {
                     .map { getOrCreateCliente(it.nomeCliente).id }
                     .distinct()
                     .forEach { marcarVendasQuitadasSeSaldoZerado(database, it, dataHoraRegistro) }
+
+                // O lote gravado sai do rascunho na mesma transação: não há como confirmá-lo de novo
+                rascunhoDao.limparRascunho()
 
                 vendasRegistradas
             }

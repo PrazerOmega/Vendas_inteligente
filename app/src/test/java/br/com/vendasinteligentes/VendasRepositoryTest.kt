@@ -145,10 +145,8 @@ class VendasRepositoryTest {
         assertEquals(-600L, mov.valorAssinadoCentavos)
         assertEquals(rascunhoTimestamp, mov.dataHoraOcorrencia)
 
-        // 5. Rascunho preservado após sucesso
-        val rascunhoFinal = repository.rascunho.first()
-        assertNotNull(rascunhoFinal)
-        assertEquals("Wellington comprou 2 amendoins de 90 g", rascunhoFinal!!.texto)
+        // 5. Rascunho limpo após sucesso: o lote gravado não pode ser confirmado de novo
+        assertNull(repository.rascunho.first())
     }
 
     @Test
@@ -264,5 +262,28 @@ class VendasRepositoryTest {
         }.exceptionOrNull()
         assertNotNull(erro)
         assertTrue(repository.produtos.first().isEmpty())
+    }
+    @Test
+    fun excluirProduto_semVendas_apagaOProduto() = runTest {
+        repository.salvarProduto(Produto(nome = "Bala", custoAquisicaoCentavos = 10, precoVendaCentavos = 50, estoqueAtual = 5))
+        val bala = repository.produtos.first().single()
+
+        repository.excluirProduto(bala)
+
+        assertTrue(repository.produtos.first().isEmpty())
+    }
+
+    @Test
+    fun excluirProduto_comVendas_recusaComMensagemEMantemOProduto() = runTest {
+        repository.salvarProduto(Produto(nome = "Bala", custoAquisicaoCentavos = 10, precoVendaCentavos = 50, estoqueAtual = 5))
+        val bala = repository.produtos.first().single()
+        val lote = LivroCaixaParser.interpretar("Maria comprou 1 bala", listOf(bala))
+        assertTrue(repository.confirmarOperacoes(lote.itens).isSuccess)
+
+        val erro = runCatching { repository.excluirProduto(bala) }.exceptionOrNull()
+
+        assertTrue(erro is IllegalStateException)
+        assertTrue(erro!!.message!!.contains("já tem vendas"))
+        assertEquals(1, repository.produtos.first().size)
     }
 }

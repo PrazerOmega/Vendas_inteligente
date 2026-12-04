@@ -43,6 +43,9 @@ interface VendaDao {
     @Query("UPDATE vendas SET dataHoraPagamento = :dataHora WHERE id = :vendaId")
     suspend fun definirPagamento(vendaId: Long, dataHora: Long?)
 
+    @Query("SELECT COUNT(*) FROM itens_venda WHERE produtoId = :produtoId")
+    suspend fun contarItensDoProduto(produtoId: Long): Int
+
     @Query("DELETE FROM itens_venda WHERE vendaId = :vendaId")
     suspend fun deleteItens(vendaId: Long)
 

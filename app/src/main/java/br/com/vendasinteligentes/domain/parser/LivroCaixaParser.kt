@@ -322,7 +322,19 @@ object LivroCaixaParser {
             return MatchProdutoResult.NaoEncontrado
         }
 
-        // 1. Busca por correspondência exata de nome normalizado (apenas o nome do produto)
+        // 1. Nome completo exato (nome + variante, ou só o nome quando não há variante).
+        //    Vem primeiro para "Coca" escolher a Coca sem variante, e não a "Coca Zero".
+        val exatosCompleto = produtos.filter { p ->
+            val nomeCompleto = if (p.variante.isNullOrBlank()) p.nome else "${p.nome} ${p.variante}"
+            val tokensCompleto = normalizarParaTokens(nomeCompleto)
+            tokensCompleto.size == buscaNorm.size &&
+            tokensCompleto.indices.all { i -> tokensSaoEquivalentes(tokensCompleto[i], buscaNorm[i]) }
+        }
+        if (exatosCompleto.size == 1) {
+            return MatchProdutoResult.Encontrado(exatosCompleto.first())
+        }
+
+        // 2. Correspondência exata só do nome do produto (sem a variante digitada)
         val exatosPorNome = produtos.filter { p ->
             val tokensNome = normalizarParaTokens(p.nome)
             tokensNome.size == buscaNorm.size &&
@@ -334,17 +346,6 @@ object LivroCaixaParser {
             // Mais de uma variante/sabor para o mesmo nome: seleciona o primeiro com estoque ou o primeiro
             val escolhido = exatosPorNome.firstOrNull { it.estoqueAtual > 0 } ?: exatosPorNome.first()
             return MatchProdutoResult.Encontrado(escolhido)
-        }
-
-        // 2. Busca por correspondência exata de nome completo (nome + variante/sabor) caso tenha sido digitado
-        val exatosCompleto = produtos.filter { p ->
-            val nomeCompleto = if (p.variante.isNullOrBlank()) p.nome else "${p.nome} ${p.variante}"
-            val tokensCompleto = normalizarParaTokens(nomeCompleto)
-            tokensCompleto.size == buscaNorm.size &&
-            tokensCompleto.indices.all { i -> tokensSaoEquivalentes(tokensCompleto[i], buscaNorm[i]) }
-        }
-        if (exatosCompleto.size == 1) {
-            return MatchProdutoResult.Encontrado(exatosCompleto.first())
         }
 
         // 3. Pontuação por tokens

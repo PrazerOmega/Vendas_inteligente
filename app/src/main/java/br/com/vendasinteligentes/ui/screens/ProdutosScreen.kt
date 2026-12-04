@@ -54,6 +54,8 @@ import br.com.vendasinteligentes.util.Formatters
 @Composable
 fun ProdutosScreen(viewModel: ProdutosViewModel, onAbrirHistorico: (Long) -> Unit = {}) {
     val state by viewModel.uiState.collectAsState()
+    val aviso by viewModel.aviso.collectAsState()
+    var produtoParaExcluir by remember { mutableStateOf<Produto?>(null) }
 
     Scaffold(
         floatingActionButton = {
@@ -117,11 +119,41 @@ fun ProdutosScreen(viewModel: ProdutosViewModel, onAbrirHistorico: (Long) -> Uni
                             onVerHistorico = { onAbrirHistorico(produto.id) },
                             onEditar = { viewModel.abrirDialogoEdicao(produto) },
                             onEncerrarPromocao = { viewModel.encerrarPromocao(produto) },
-                            onExcluir = { viewModel.excluirProduto(produto) }
+                            onExcluir = { produtoParaExcluir = produto }
                         )
                     }
                 }
             }
+        }
+
+        produtoParaExcluir?.let { produto ->
+            AlertDialog(
+                onDismissRequest = { produtoParaExcluir = null },
+                title = { Text("Excluir produto?") },
+                text = { Text("\"${produto.nomeExibicao}\" e as palavras-chave dele serão apagados. Essa ação não pode ser desfeita.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        viewModel.excluirProduto(produto)
+                        produtoParaExcluir = null
+                    }) {
+                        Text("Excluir", color = MaterialTheme.colorScheme.error)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { produtoParaExcluir = null }) { Text("Cancelar") }
+                }
+            )
+        }
+
+        aviso?.let { mensagem ->
+            AlertDialog(
+                onDismissRequest = { viewModel.fecharAviso() },
+                title = { Text("Não foi possível excluir") },
+                text = { Text(mensagem) },
+                confirmButton = {
+                    TextButton(onClick = { viewModel.fecharAviso() }) { Text("OK") }
+                }
+            )
         }
 
         if (state.mostrarDialogo) {

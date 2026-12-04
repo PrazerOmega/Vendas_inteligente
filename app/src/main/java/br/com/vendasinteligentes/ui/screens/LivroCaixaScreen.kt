@@ -474,7 +474,7 @@ fun LivroCaixaScreen(viewModel: LivroCaixaViewModel) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(52.dp),
-                enabled = resultado.valido && !state.emExecucao,
+                enabled = state.podeConfirmar,
                 shape = RoundedCornerShape(12.dp)
             ) {
                 if (state.emExecucao) {

@@ -8,6 +8,7 @@ import br.com.vendasinteligentes.data.local.model.ResumoVendasProduto
 import br.com.vendasinteligentes.data.repository.VendasRepository
 import br.com.vendasinteligentes.domain.parser.LivroCaixaParser
 import br.com.vendasinteligentes.util.Formatters
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -34,6 +35,10 @@ class ProdutosViewModel(private val repository: VendasRepository) : ViewModel() 
     private val _produtoEmEdicao = MutableStateFlow<Produto?>(null)
     private val _mostrarDialogo = MutableStateFlow(false)
     private val _erro = MutableStateFlow<String?>(null)
+
+    /** Aviso fora do diálogo de edição (ex.: produto com vendas não pode ser excluído). */
+    private val _aviso = MutableStateFlow<String?>(null)
+    val aviso: StateFlow<String?> = _aviso
 
     val uiState: StateFlow<ProdutosUiState> = combine(
         repository.produtos,
@@ -174,8 +179,18 @@ class ProdutosViewModel(private val repository: VendasRepository) : ViewModel() 
 
     fun excluirProduto(produto: Produto) {
         viewModelScope.launch {
-            repository.excluirProduto(produto)
+            try {
+                repository.excluirProduto(produto)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _aviso.value = e.message ?: "Não foi possível excluir o produto."
+            }
         }
+    }
+
+    fun fecharAviso() {
+        _aviso.value = null
     }
 
     class Factory(private val repository: VendasRepository) : ViewModelProvider.Factory {

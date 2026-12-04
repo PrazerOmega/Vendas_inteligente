@@ -3,6 +3,7 @@ package br.com.vendasinteligentes
 import br.com.vendasinteligentes.data.local.entity.Cliente
 import br.com.vendasinteligentes.data.local.entity.Produto
 import br.com.vendasinteligentes.domain.parser.ItemInterpretado
+import br.com.vendasinteligentes.domain.parser.LancamentoRapido
 import br.com.vendasinteligentes.domain.parser.LivroCaixaParser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -229,5 +230,34 @@ class LivroCaixaParserTest {
         val item = resultado.itens.single() as ItemInterpretado.Compra
         assertEquals(300L, item.precoUnitarioCentavos)
         assertFalse(item.emPromocao)
+    }
+    @Test
+    fun interpretar_nomeSemVariante_escolheOProdutoSemVarianteMesmoSemEstoque() {
+        // Coca sem variante sem estoque e Coca Zero com estoque: "Coca" é a Coca sem variante
+        val coca = Produto(id = 20L, nome = "Coca", variante = null, custoAquisicaoCentavos = 300, precoVendaCentavos = 500, estoqueAtual = 0)
+        val cocaZero = Produto(id = 21L, nome = "Coca", variante = "Zero", custoAquisicaoCentavos = 300, precoVendaCentavos = 600, estoqueAtual = 10)
+
+        for (lista in listOf(listOf(coca, cocaZero), listOf(cocaZero, coca))) {
+            val resultado = LivroCaixaParser.interpretar("Maria comprou 1 Coca", lista)
+            val item = resultado.itens.single() as ItemInterpretado.Compra
+            assertEquals(coca.id, item.produto.id)
+            assertEquals(500L, item.precoUnitarioCentavos)
+        }
+    }
+
+    @Test
+    fun interpretar_linhaDoLancamentoRapido_escolheSempreOProdutoDoFormulario() {
+        val coca = Produto(id = 20L, nome = "Coca", variante = null, custoAquisicaoCentavos = 300, precoVendaCentavos = 500, estoqueAtual = 0)
+        val cocaZero = Produto(id = 21L, nome = "Coca", variante = "Zero", custoAquisicaoCentavos = 300, precoVendaCentavos = 600, estoqueAtual = 10)
+        val cocaLata = Produto(id = 22L, nome = "Coca", variante = "Lata 350ml", custoAquisicaoCentavos = 300, precoVendaCentavos = 450, estoqueAtual = 5)
+        val sucoUva = Produto(id = 23L, nome = "Suco", variante = "Uva", custoAquisicaoCentavos = 200, precoVendaCentavos = 400, estoqueAtual = 0)
+        val sucoLaranja = Produto(id = 24L, nome = "Suco", variante = "Laranja", custoAquisicaoCentavos = 200, precoVendaCentavos = 400, estoqueAtual = 3)
+        val todos = listOf(cocaZero, cocaLata, coca, sucoLaranja, sucoUva)
+
+        for (produto in todos) {
+            val linha = LancamentoRapido.linhaCompra("Maria", 1, produto)!!
+            val item = LivroCaixaParser.interpretar(linha, todos).itens.single() as ItemInterpretado.Compra
+            assertEquals("Linha: $linha", produto.id, item.produto.id)
+        }
     }
 }
