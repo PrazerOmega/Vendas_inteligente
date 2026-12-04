@@ -45,11 +45,21 @@ class PixRepository(
 
     /** Gera (ou reaproveita) a cobrança Pix de uma venda específica. Retorna o id da cobrança. */
     suspend fun gerarCobrancaVenda(vendaId: Long): Long = database.withTransaction {
-        pixDao.getPendentePorVenda(vendaId)?.let { return@withTransaction it.id }
-
-        val venda = vendaDao.getById(vendaId) ?: error("Venda #$vendaId não encontrada.")
+        val clienteId = (vendaDao.getById(vendaId) ?: error("Venda #$vendaId não encontrada.")).clienteId
+        // Põe a situação em dia antes: a venda pode ter sido quitada por fora (dinheiro, dívida total, crédito)
+        atualizarVendasECobrancas(database, clienteId, relogio())
+        val venda = vendaDao.getById(vendaId)!!
         check(venda.dataHoraPagamento == null) { "A venda #$vendaId já está paga." }
-        criarCobranca(venda.clienteId, vendaId, venda.valorTotalCentavos, "VENDA$vendaId")
+
+        // Crédito do cliente cobre parte da venda: cobra só o que falta
+        val divida = -movimentacaoDao.calcularSaldoCliente(clienteId)
+        val valor = minOf(venda.valorTotalCentavos, divida)
+
+        pixDao.getPendentePorVenda(vendaId)?.let { pendente ->
+            if (pendente.valorCentavos == valor) return@withTransaction pendente.id
+            pixDao.atualizarCobranca(pendente.copy(status = StatusCobranca.CANCELADA))
+        }
+        criarCobranca(clienteId, vendaId, valor, "VENDA$vendaId")
     }
 
     /** Gera a cobrança Pix de toda a dívida do cliente. Retorna o id da cobrança. */
@@ -200,14 +210,23 @@ class PixRepository(
             // A dívida total cobre todas as vendas existentes quando o QR foi gerado
             vendaDao.marcarPagasDoCliente(cobranca.clienteId, dataHora, cobranca.dataHoraCriacao)
         }
-        marcarVendasQuitadasSeSaldoZerado(database, cobranca.clienteId, dataHora)
+        atualizarVendasECobrancas(database, cobranca.clienteId, dataHora)
     }
 }
 
-/** Se o cliente não deve mais nada, todas as vendas dele passam a constar como pagas. */
-internal suspend fun marcarVendasQuitadasSeSaldoZerado(database: AppDatabase, clienteId: Long, dataHora: Long) {
+/**
+ * Põe em dia as vendas e as cobranças Pix do cliente depois de qualquer mudança no saldo. Chamar dentro de transação.
+ * - Se o cliente não deve mais nada, todas as vendas dele passam a constar como pagas.
+ * - QR de venda já paga é cancelado: senão ele reapareceria ao cobrar a venda e um Pix do mesmo valor
+ *   poderia ser conciliado com ele.
+ * - QR da dívida total com valor diferente da dívida atual é cancelado.
+ */
+internal suspend fun atualizarVendasECobrancas(database: AppDatabase, clienteId: Long, dataHora: Long) {
     val saldo = database.movimentacaoContaDao().calcularSaldoCliente(clienteId)
     if (saldo >= 0) {
         database.vendaDao().marcarPagasDoCliente(clienteId, dataHora, Long.MAX_VALUE)
     }
+    val pixDao = database.pixDao()
+    pixDao.cancelarPendentesDeVendasPagas(clienteId)
+    pixDao.cancelarPendentesDividaComOutroValor(clienteId, -saldo)
 }

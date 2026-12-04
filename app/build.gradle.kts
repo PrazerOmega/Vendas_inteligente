@@ -1,7 +1,15 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("com.google.devtools.ksp")
+}
+
+// Chave de assinatura própria, configurada em keystore.properties (fora do git).
+// Sem esse arquivo, a release cai na chave de debug da máquina, que muda de um PC para outro.
+val assinatura = Properties().apply {
+    rootProject.file("keystore.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
 }
 
 android {
@@ -21,15 +29,26 @@ android {
         }
     }
 
+    signingConfigs {
+        if (!assinatura.isEmpty) {
+            create("release") {
+                storeFile = file(assinatura.getProperty("storeFile"))
+                storePassword = assinatura.getProperty("storePassword")
+                keyAlias = assinatura.getProperty("keyAlias")
+                keyPassword = assinatura.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
             // R8: remove código e recursos não usados e otimiza o resto (APK menor e mais rápido)
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Uso pessoal: assina com a mesma chave do debug para atualizar por cima sem perder
-            // os dados. Para publicar na Play Store, troque por uma chave de release própria.
-            signingConfig = signingConfigs.getByName("debug")
+            // A chave tem que ser sempre a mesma que já está nos celulares: com outra, o Android
+            // recusa a atualização e a única saída seria desinstalar (o que apaga os dados).
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
     compileOptions {

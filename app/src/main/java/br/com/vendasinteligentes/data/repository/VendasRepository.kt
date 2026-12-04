@@ -110,6 +110,10 @@ class VendasRepository(private val database: AppDatabase) {
             nome = produto.nome.trim(),
             variante = produto.variante?.trim()?.ifBlank { null }
         )
+        val existente = produtoDao.findByNomeEVariante(formatado.nome, formatado.variante)
+        require(existente == null || existente.id == formatado.id) {
+            "Já existe o produto \"${existente!!.nomeExibicao}\"."
+        }
 
         if (formatado.id == 0L) {
             produtoDao.insert(formatado)
@@ -285,11 +289,11 @@ class VendasRepository(private val database: AppDatabase) {
                     }
                 }
 
-                // Pagamentos que zeram o saldo quitam todas as vendas do cliente
-                itens.filterIsInstance<ItemInterpretado.Pagamento>()
-                    .map { getOrCreateCliente(it.nomeCliente).id }
+                // Saldo zerado ou positivo quita as vendas do cliente: vale para quem pagou e também
+                // para quem comprou usando crédito que já tinha. Cobranças Pix que perderam o sentido caem.
+                itens.map { getOrCreateCliente(it.nomeCliente).id }
                     .distinct()
-                    .forEach { marcarVendasQuitadasSeSaldoZerado(database, it, dataHoraRegistro) }
+                    .forEach { atualizarVendasECobrancas(database, it, dataHoraRegistro) }
 
                 // O lote gravado sai do rascunho na mesma transação: não há como confirmá-lo de novo
                 rascunhoDao.limparRascunho()
@@ -402,7 +406,7 @@ class VendasRepository(private val database: AppDatabase) {
                 pixDao.getPendentesDividaCliente(venda.clienteId)
             pendentes.forEach { pixDao.atualizarCobranca(it.copy(status = StatusCobranca.CANCELADA)) }
 
-            marcarVendasQuitadasSeSaldoZerado(database, venda.clienteId, System.currentTimeMillis())
+            atualizarVendasECobrancas(database, venda.clienteId, System.currentTimeMillis())
             val quitadas = emAbertoAntes - vendaId - vendaDao.getIdsEmAberto(venda.clienteId).toSet()
 
             VendaExcluida(vendaComItens, movimentacoes, pendentes, quitadas.toList())
@@ -440,6 +444,7 @@ class VendasRepository(private val database: AppDatabase) {
             val saldo = movimentacaoDao.calcularSaldoCliente(mov.clienteId)
             val desmarcadas = if (saldo < 0) marcadas else emptyList()
             desmarcadas.forEach { vendaDao.definirPagamento(it.id, null) }
+            atualizarVendasECobrancas(database, mov.clienteId, System.currentTimeMillis())
 
             PagamentoExcluido(
                 movimentacao = mov,
@@ -459,6 +464,7 @@ class VendasRepository(private val database: AppDatabase) {
             excluido.cobranca?.let { pixDao.atualizarCobranca(it) }
             excluido.pixRecebidos.forEach { pixDao.atualizarPixRecebido(it) }
             excluido.vendasDesmarcadas.forEach { (vendaId, pagaEm) -> vendaDao.definirPagamento(vendaId, pagaEm) }
+            atualizarVendasECobrancas(database, excluido.movimentacao.clienteId, System.currentTimeMillis())
         }
     }
 
@@ -493,6 +499,7 @@ class VendasRepository(private val database: AppDatabase) {
                     pixDao.atualizarCobranca(atual.copy(status = StatusCobranca.PENDENTE))
                 }
             }
+            atualizarVendasECobrancas(database, excluida.vendaComItens.venda.clienteId, System.currentTimeMillis())
         }
     }
 
@@ -573,7 +580,6 @@ class VendasRepository(private val database: AppDatabase) {
 
                     val produto = item.produtoId?.let { produtoDao.getById(it) }
                         ?: produtoDao.findByNomeEVariante(nome, variante)
-                            ?.takeIf { (it.variante ?: "").equals(variante ?: "", ignoreCase = true) }
                         ?: run {
                             val novoId = produtoDao.insert(
                                 Produto(

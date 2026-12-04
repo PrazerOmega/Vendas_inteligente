@@ -20,7 +20,20 @@ interface ProdutoDao {
     @Query("SELECT * FROM produtos WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): Produto?
 
-    @Query("SELECT * FROM produtos WHERE LOWER(TRIM(nome)) = LOWER(TRIM(:nome)) AND (:variante IS NULL OR LOWER(TRIM(variante)) = LOWER(TRIM(:variante))) LIMIT 1")
+    /**
+     * Produto com exatamente este nome e esta variante. Variante nula só encontra produto sem
+     * variante (nunca "Coca (Lata)" para "Coca"), porque o índice único não barra NULLs repetidos.
+     */
+    @Query("""
+        SELECT * FROM produtos
+        WHERE LOWER(TRIM(nome)) = LOWER(TRIM(:nome))
+          AND (
+            (NULLIF(TRIM(:variante), '') IS NULL AND NULLIF(TRIM(variante), '') IS NULL)
+            OR LOWER(TRIM(variante)) = LOWER(TRIM(:variante))
+          )
+        ORDER BY id
+        LIMIT 1
+    """)
     suspend fun findByNomeEVariante(nome: String, variante: String?): Produto?
 
     @Insert(onConflict = OnConflictStrategy.ABORT)

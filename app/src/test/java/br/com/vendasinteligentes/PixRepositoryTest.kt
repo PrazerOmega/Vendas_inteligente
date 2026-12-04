@@ -438,4 +438,91 @@ class PixRepositoryTest {
         vendas.excluirProduto(refri)
         assertEquals(listOf("Amend. Dori"), vendas.palavrasChave.first().map { it.palavraChave.termo })
     }
+
+    private suspend fun status(cobrancaId: Long) = pix.observarCobranca(cobrancaId).first()!!.cobranca.status
+
+    @Test
+    fun vendaPagaEmDinheiro_cancelaQrDaVenda_ePixDoMesmoValorNaoCaiNela() = runTest {
+        lancar("Ana comprou 2 amendoins")
+        val venda = vendaIds("Ana").single()
+        val qr = pix.gerarCobrancaVenda(venda)
+
+        lancar("Ana me pagou 7 reais")
+
+        assertEquals(StatusCobranca.CANCELADA, status(qr))
+        val erro = runCatching { pix.gerarCobrancaVenda(venda) }.exceptionOrNull()
+        assertTrue(erro?.message, erro?.message?.contains("já está paga") == true)
+        // Pix de 7 reais de outra pessoa, sem nome: não pode virar pagamento da Ana
+        assertTrue(receber(700, null) is ResultadoPixRecebido.SemCobranca)
+        assertEquals(0L, saldo("Ana"))
+    }
+
+    @Test
+    fun dividaTotalPaga_cancelaQrDasVendas() = runTest {
+        lancar("Ana comprou 2 amendoins")
+        lancar("Ana comprou 1 refrigerante")
+        val qrVenda = pix.gerarCobrancaVenda(vendaIds("Ana").first())
+        val qrDivida = pix.gerarCobrancaDivida(clienteId("Ana"))
+
+        pix.registrarRecebimentoManual(qrDivida)
+
+        assertEquals(StatusCobranca.PAGA, status(qrDivida))
+        assertEquals(StatusCobranca.CANCELADA, status(qrVenda))
+        assertTrue(pix.getPendentes().isEmpty())
+    }
+
+    @Test
+    fun pagamentoParcialEmDinheiro_cancelaQrDaDividaComValorAntigo() = runTest {
+        lancar("Ana comprou 2 amendoins")
+        lancar("Ana comprou 1 refrigerante")
+        val qrAntigo = pix.gerarCobrancaDivida(clienteId("Ana"))
+
+        lancar("Ana me pagou 2 reais")
+
+        assertEquals(StatusCobranca.CANCELADA, status(qrAntigo))
+        // Um Pix com o valor antigo não é mais conciliado com a Ana
+        assertTrue(receber(1200, null) is ResultadoPixRecebido.SemCobranca)
+        val qrNovo = pix.gerarCobrancaDivida(clienteId("Ana"))
+        assertEquals(1000L, pix.observarCobranca(qrNovo).first()!!.cobranca.valorCentavos)
+    }
+
+    @Test
+    fun compraCobertaPeloCredito_jaFicaPagaENaoGeraQr() = runTest {
+        lancar("Ana me pagou 10 reais")
+        lancar("Ana comprou 2 amendoins")
+
+        assertEquals(300L, saldo("Ana"))
+        assertNotNull(extrato("Ana").first { it.movimentacao.vendaId != null }.vendaPagaEm)
+        val erro = runCatching { pix.gerarCobrancaVenda(vendaIds("Ana").single()) }.exceptionOrNull()
+        assertTrue(erro?.message, erro?.message?.contains("já está paga") == true)
+    }
+
+    @Test
+    fun creditoParcial_qrDaVendaCobraSoOQueFalta() = runTest {
+        lancar("Ana me pagou 2 reais")
+        lancar("Ana comprou 2 amendoins")
+        val venda = vendaIds("Ana").single()
+        assertNull(extrato("Ana").first { it.movimentacao.vendaId != null }.vendaPagaEm)
+
+        val qr = pix.gerarCobrancaVenda(venda)
+        assertEquals(500L, pix.observarCobranca(qr).first()!!.cobranca.valorCentavos)
+
+        assertTrue(receber(500, "Ana") is ResultadoPixRecebido.Registrado)
+        assertEquals(0L, saldo("Ana"))
+        assertNotNull(extrato("Ana").first { it.movimentacao.vendaId != null }.vendaPagaEm)
+    }
+
+    @Test
+    fun creditoMudouDepoisDoQr_qrDaVendaEhRefeitoComONovoValor() = runTest {
+        lancar("Ana comprou 2 amendoins")
+        val venda = vendaIds("Ana").single()
+        val qrCheio = pix.gerarCobrancaVenda(venda)
+
+        lancar("Ana me pagou 2 reais")
+        val qrNovo = pix.gerarCobrancaVenda(venda)
+
+        assertTrue(qrCheio != qrNovo)
+        assertEquals(StatusCobranca.CANCELADA, status(qrCheio))
+        assertEquals(500L, pix.observarCobranca(qrNovo).first()!!.cobranca.valorCentavos)
+    }
 }

@@ -8,3 +8,8 @@
 /captures
 .externalNativeBuild
 .cxx
+
+# Chave de assinatura: nunca no repositório
+keystore.properties
+*.jks
+*.keystore

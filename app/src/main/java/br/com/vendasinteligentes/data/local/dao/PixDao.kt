@@ -42,6 +42,22 @@ interface PixDao {
     @Query("SELECT * FROM cobrancas_pix WHERE status = 'PENDENTE' AND clienteId = :clienteId AND vendaId IS NULL")
     suspend fun getPendentesDividaCliente(clienteId: Long): List<CobrancaPix>
 
+    /** Cancela as cobranças pendentes de vendas do cliente que já estão pagas. */
+    @Query("""
+        UPDATE cobrancas_pix SET status = 'CANCELADA'
+        WHERE status = 'PENDENTE' AND clienteId = :clienteId AND vendaId IS NOT NULL
+          AND vendaId IN (SELECT id FROM vendas WHERE dataHoraPagamento IS NOT NULL)
+    """)
+    suspend fun cancelarPendentesDeVendasPagas(clienteId: Long)
+
+    /** Cancela as cobranças pendentes da dívida total cujo valor não é mais a dívida do cliente. */
+    @Query("""
+        UPDATE cobrancas_pix SET status = 'CANCELADA'
+        WHERE status = 'PENDENTE' AND clienteId = :clienteId AND vendaId IS NULL
+          AND valorCentavos != :dividaCentavos
+    """)
+    suspend fun cancelarPendentesDividaComOutroValor(clienteId: Long, dividaCentavos: Long)
+
     // --- PIX RECEBIDOS ---
 
     /** Retorna -1 se a notificação já tinha sido registrada (chave repetida). */

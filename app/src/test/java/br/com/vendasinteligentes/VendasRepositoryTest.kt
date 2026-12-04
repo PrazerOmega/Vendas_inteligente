@@ -286,4 +286,20 @@ class VendasRepositoryTest {
         assertTrue(erro!!.message!!.contains("já tem vendas"))
         assertEquals(1, repository.produtos.first().size)
     }
+
+    @Test
+    fun salvarProduto_mesmoNomeSemVariante_recusaDuplicado() = runTest {
+        repository.salvarProduto(Produto(nome = "Coca", custoAquisicaoCentavos = 300, precoVendaCentavos = 500, estoqueAtual = 1))
+
+        val erro = runCatching {
+            repository.salvarProduto(Produto(nome = " coca ", variante = "", custoAquisicaoCentavos = 300, precoVendaCentavos = 500, estoqueAtual = 1))
+        }.exceptionOrNull()
+
+        assertTrue(erro?.message, erro?.message?.contains("Já existe") == true)
+        assertEquals(1, repository.produtos.first().size)
+        // Editar o próprio produto continua funcionando
+        val coca = repository.produtos.first().single()
+        repository.salvarProduto(coca.copy(estoqueAtual = 9))
+        assertEquals(9, repository.produtos.first().single().estoqueAtual)
+    }
 }

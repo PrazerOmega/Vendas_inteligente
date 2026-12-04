@@ -97,4 +97,41 @@ class CompraNotaRepositoryTest {
         assertTrue(repository.produtos.first().isEmpty())
         assertTrue(repository.comprasComItens.first().isEmpty())
     }
+
+    @Test
+    fun registrarCompra_semVariante_usaOProdutoSemVarianteENaoDuplica() = runTest {
+        // A "Coca (Lata)" é cadastrada primeiro: antes a busca a devolvia e criava uma segunda "Coca"
+        repository.salvarProduto(Produto(nome = "Coca", variante = "Lata", custoAquisicaoCentavos = 300, precoVendaCentavos = 500, estoqueAtual = 4))
+        repository.salvarProduto(Produto(nome = "Coca", variante = null, custoAquisicaoCentavos = 400, precoVendaCentavos = 700, estoqueAtual = 2))
+
+        repeat(2) {
+            assertTrue(
+                repository.registrarCompra(
+                    fornecedor = "Atacadão", numeroNota = null, dataHoraCompra = 1_700_000_000_000,
+                    itens = listOf(ItemCompraEntrada(null, "coca ", null, quantidade = 6, valorTotalCentavos = 2400))
+                ).isSuccess
+            )
+        }
+
+        val produtos = repository.produtos.first()
+        assertEquals(2, produtos.size)
+        assertEquals(14, produtos.single { it.variante == null }.estoqueAtual)
+        assertEquals(4, produtos.single { it.variante == "Lata" }.estoqueAtual)
+    }
+
+    @Test
+    fun registrarCompra_soExisteComVariante_criaUmProdutoSemVarianteUmaVezSo() = runTest {
+        repository.salvarProduto(Produto(nome = "Coca", variante = "Lata", custoAquisicaoCentavos = 300, precoVendaCentavos = 500, estoqueAtual = 4))
+
+        repeat(2) {
+            repository.registrarCompra(
+                fornecedor = null, numeroNota = null, dataHoraCompra = 1_700_000_000_000,
+                itens = listOf(ItemCompraEntrada(null, "Coca", null, quantidade = 6, valorTotalCentavos = 2400, precoVendaNovoProdutoCentavos = 700))
+            ).getOrThrow()
+        }
+
+        val produtos = repository.produtos.first()
+        assertEquals(2, produtos.size)
+        assertEquals(12, produtos.single { it.variante == null }.estoqueAtual)
+    }
 }
